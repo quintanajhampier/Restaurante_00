@@ -14,7 +14,8 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore'
 import { db as dbNullable, auth as authNullable } from './firebase'
-import type { Firestore, Auth } from 'firebase/firestore'
+import type { Firestore } from 'firebase/firestore'
+import type { Auth } from 'firebase/auth'
 import type { MenuItem, Category, TableInfo, Order, ServiceRequest, OrderItem, Payment } from '../types'
 
 // La app solo monta las vistas de datos cuando firebaseInitError es null,

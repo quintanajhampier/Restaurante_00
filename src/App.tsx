@@ -13,7 +13,7 @@ import {
   createTable, updateTableStatus, deleteTable,
   createOrder, updateOrderStatus,
   createServiceRequest, updateServiceRequestStatus,
-  subscribePayments, verifyPayment, registerCashPayment,
+  subscribePayments, verifyPayment, registerCashPayment, createPayment,
 } from './lib/firestore'
 import { uploadProductImage } from './lib/storage'
 

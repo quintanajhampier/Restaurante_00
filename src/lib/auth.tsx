@@ -8,13 +8,15 @@ import {
   type User,
 } from 'firebase/auth'
 import { doc, getDoc, type Firestore } from 'firebase/firestore'
-import { auth as authNullable, firebaseInitError } from './firebase'
+import type { Auth } from 'firebase/auth'
+import { auth as authNullable, db as dbNullable, firebaseInitError } from './firebase'
 import type { AuthUser, Role, StaffRole, PanelType } from '../types'
 import { roleCanAccessPanel } from '../types'
 
-// La app solo monta este provider cuando Firebase está inicializado
-// (o cuando se muestra la pantalla de error, donde auth no se usa).
+// La app solo usa estas instancias cuando Firebase está inicializado;
+// con configuración faltante se muestra la pantalla de error y no se llega aquí.
 const auth = authNullable as Auth
+const db = dbNullable as Firestore
 
 interface AuthContextValue {
   user: AuthUser | null
@@ -30,7 +32,6 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | undefined>(undefined)
 
 async function fetchUserRole(uid: string): Promise<Role | null> {
-  if (!db) return null
   const employeeDoc = await getDoc(doc(db, 'employees', uid))
   if (employeeDoc.exists()) {
     const data = employeeDoc.data()
