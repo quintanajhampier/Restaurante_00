@@ -7,10 +7,14 @@ import {
   sendPasswordResetEmail,
   type User,
 } from 'firebase/auth'
-import { doc, getDoc } from 'firebase/firestore'
-import { auth, db, firebaseInitError } from './firebase'
+import { doc, getDoc, type Firestore } from 'firebase/firestore'
+import { auth as authNullable, firebaseInitError } from './firebase'
 import type { AuthUser, Role, StaffRole, PanelType } from '../types'
 import { roleCanAccessPanel } from '../types'
+
+// La app solo monta este provider cuando Firebase está inicializado
+// (o cuando se muestra la pantalla de error, donde auth no se usa).
+const auth = authNullable as Auth
 
 interface AuthContextValue {
   user: AuthUser | null

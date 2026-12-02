@@ -1,10 +1,10 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useMemo } from 'react'
 import { Icon } from './components/Icon'
 import { LogoutButton } from './components/LogoutButton'
 import { useAuth } from './lib/auth'
 import { firebaseInitError } from './lib/firebase'
 import { LoginScreen } from './components/LoginScreen'
-import type { IconName, Role, PanelType, MenuItem, Category, TableInfo, Order, ServiceRequest, OrderItem } from './types'
+import type { IconName, Role, PanelType, MenuItem, Category, TableInfo, Order, ServiceRequest, OrderItem, Payment } from './types'
 import { ROLE_LABELS } from './types'
 import {
   subscribeProducts, subscribeAvailableProducts, subscribeCategories,
@@ -13,6 +13,7 @@ import {
   createTable, updateTableStatus, deleteTable,
   createOrder, updateOrderStatus,
   createServiceRequest, updateServiceRequestStatus,
+  subscribePayments, verifyPayment, registerCashPayment,
 } from './lib/firestore'
 import { uploadProductImage } from './lib/storage'
 
@@ -42,13 +43,88 @@ function TopBar({ title, subtitle }: { title: string; subtitle: string }) {
   </header>
 }
 
+const ORDER_STATUS_INFO: Record<Order['status'], [string, string]> = {
+  pending_review: ['Pendiente de revisión', 'amber'],
+  accepted: ['Pedido aceptado', 'blue'],
+  preparing: ['En preparación', 'amber'],
+  ready: ['Listo para entregar', 'green'],
+  delivered: ['Entregado', 'green'],
+  pending_payment: ['Pendiente de pago', 'purple'],
+  paid: ['Pagado', 'green'],
+  cancelled: ['Cancelado', 'red'],
+}
+
 function AdminDashboard() {
+  const [orders, setOrders] = useState<Order[]>([])
+  const [payments, setPayments] = useState<Payment[]>([])
+  const [tables, setTables] = useState<TableInfo[]>([])
+  const [serviceReqs, setServiceReqs] = useState<ServiceRequest[]>([])
+
+  useEffect(() => {
+    const unsubO = subscribeOrders(setOrders)
+    const unsubP = subscribePayments(setPayments)
+    const unsubT = subscribeTables(setTables)
+    const unsubS = subscribeServiceRequests(setServiceReqs)
+    return () => { unsubO(); unsubP(); unsubT(); unsubS() }
+  }, [])
+
+  const today = new Date().setHours(0, 0, 0, 0)
+  const paidPayments = payments.filter((p) => p.status === 'paid')
+  const todayPayments = paidPayments.filter((p) => p.createdAt >= today)
+  const salesToday = todayPayments.reduce((sum, p) => sum + p.amount, 0)
+  const todayOrders = orders.filter((o) => o.createdAt >= today)
+  const activeOrders = orders.filter((o) => !['paid', 'cancelled'].includes(o.status))
+  const busyTables = tables.filter((t) => t.status !== 'free').length
+  const avgTicket = todayPayments.length > 0 ? salesToday / todayPayments.length : 0
+  const fmt = (n: number) => `S/ ${n.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+
   const metrics = [
-    ['Ventas de hoy', 'S/ 4,280', '+12.5%', 'spark-a'],
-    ['Pedidos', '128', '9 activos', 'spark-b'],
-    ['Mesas ocupadas', '12 / 18', '67%', 'spark-c'],
-    ['Ticket promedio', 'S/ 33.40', '+4.2%', 'spark-d'],
+    ['Ventas de hoy', fmt(salesToday), `${todayPayments.length} pagos`, 'spark-a'],
+    ['Pedidos', String(todayOrders.length), `${activeOrders.length} activos`, 'spark-b'],
+    ['Mesas ocupadas', `${busyTables} / ${tables.length}`, tables.length ? `${Math.round(busyTables / tables.length * 100)}%` : '0%', 'spark-c'],
+    ['Ticket promedio', fmt(avgTicket), `${paidPayments.length} cobros verificados`, 'spark-d'],
   ]
+
+  const weeklySales = useMemo(() => {
+    const days = Array.from({ length: 7 }, () => 0)
+    const now = new Date()
+    const monday = new Date(now).setDate(now.getDate() - ((now.getDay() + 6) % 7))
+    const mondayStart = new Date(monday).setHours(0, 0, 0, 0)
+    for (const p of paidPayments) {
+      const dayIndex = Math.floor((p.createdAt - mondayStart) / 86400000)
+      if (dayIndex >= 0 && dayIndex < 7) days[dayIndex] += p.amount
+    }
+    const weekTotal = days.reduce((s, v) => s + v, 0)
+    const max = Math.max(...days, 1)
+    return { days, weekTotal, max }
+  }, [paidPayments])
+
+  const activity = orders.slice(0, 4).map((o) => {
+    const table = tables.find((t) => t.id === o.tableId)
+    const mins = Math.max(1, Math.round((Date.now() - o.createdAt) / 60000))
+    return [`#${o.id.slice(-4)}`, `Mesa ${table?.number ?? '?'}`, ORDER_STATUS_INFO[o.status][0], ORDER_STATUS_INFO[o.status][1], `${mins} min`]
+  })
+
+  const pendingReqs = serviceReqs.filter((r) => r.status !== 'done').length
+
+  const topProducts = useMemo(() => {
+    const sales = new Map<string, { name: string; units: number; total: number }>()
+    for (const o of orders.filter((o) => ['delivered', 'paid'].includes(o.status))) {
+      for (const item of o.items) {
+        const entry = sales.get(item.productId) ?? { name: item.name, units: 0, total: 0 }
+        entry.units += item.quantity
+        entry.total += item.price * item.quantity
+        sales.set(item.productId, entry)
+      }
+    }
+    return [...sales.values()].sort((a, b) => b.units - a.units).slice(0, 3)
+  }, [orders])
+
+  const cashTotal = paidPayments.filter((p) => p.method === 'cash').reduce((s, p) => s + p.amount, 0)
+  const yapeTotal = paidPayments.filter((p) => p.method === 'yape').reduce((s, p) => s + p.amount, 0)
+  const totalPaid = cashTotal + yapeTotal
+  const cashPct = totalPaid > 0 ? Math.round((cashTotal / totalPaid) * 100) : 0
+
   return <div className="dashboard">
     <section className="metric-grid">
       {metrics.map((m, i) => <article className="metric-card" key={m[0]}>
@@ -59,31 +135,26 @@ function AdminDashboard() {
     </section>
     <section className="dashboard-grid">
       <article className="panel sales-panel">
-        <div className="panel-head"><div><p className="eyebrow">RENDIMIENTO</p><h2>Ventas de la semana</h2></div><button className="select-button"><Icon name="calendar"/> 11–17 Nov. <span>⌄</span></button></div>
-        <div className="chart-summary"><strong>S/ 24,860</strong><span>+8.4% vs. semana anterior</span></div>
+        <div className="panel-head"><div><p className="eyebrow">RENDIMIENTO</p><h2>Ventas de la semana</h2></div><button className="select-button"><Icon name="calendar"/> Esta semana <span>⌄</span></button></div>
+        <div className="chart-summary"><strong>{fmt(weeklySales.weekTotal)}</strong><span>{paidPayments.length} cobros verificados</span></div>
         <div className="bar-chart">
-          {[52, 67, 58, 80, 72, 94, 66].map((h, i) => <div className="bar-col" key={i}><div className="bar-track"><i style={{height: `${h}%`}} className={i === 5 ? 'focus' : ''}/></div><span>{['Lun','Mar','Mié','Jue','Vie','Sáb','Dom'][i]}</span></div>)}
+          {weeklySales.days.map((v, i) => <div className="bar-col" key={i}><div className="bar-track"><i style={{height: `${Math.round(v / weeklySales.max * 100)}%`}} className={i === 5 ? 'focus' : ''}/></div><span>{['Lun','Mar','Mié','Jue','Vie','Sáb','Dom'][i]}</span></div>)}
         </div>
       </article>
       <article className="panel activity-panel">
-        <div className="panel-head"><div><p className="eyebrow">AHORA</p><h2>Actividad en vivo</h2></div><button className="text-button">Ver todo <Icon name="arrow" size={15}/></button></div>
-        {[
-          ['#1048', 'Mesa 07', 'En preparación', 'amber', '2 min'],
-          ['#1047', 'Mesa 03', 'Listo para entregar', 'green', '5 min'],
-          ['#1046', 'Mesa 11', 'Pendiente de pago', 'purple', '12 min'],
-          ['#1045', 'Mesa 02', 'Pedido aceptado', 'blue', '14 min'],
-        ].map((a) => <div className="activity-row" key={a[0]}><div className={`status-dot ${a[3]}`}/><div><strong>{a[0]} · {a[1]}</strong><span>{a[2]}</span></div><time>{a[4]}</time></div>)}
+        <div className="panel-head"><div><p className="eyebrow">AHORA</p><h2>Actividad en vivo</h2></div><span className="live"><i/> {pendingReqs > 0 ? `${pendingReqs} solicitudes` : 'Todo en orden'}</span></div>
+        {activity.length === 0 ? <div className="empty-state"><p>Sin pedidos activos todavía.</p></div> :
+        activity.map((a) => <div className="activity-row" key={a[0]}><div className={`status-dot ${a[3]}`}/><div><strong>{a[0]} · {a[1]}</strong><span>{a[2]}</span></div><time>{a[4]}</time></div>)}
       </article>
       <article className="panel top-products">
         <div className="panel-head"><div><p className="eyebrow">MENÚ</p><h2>Más vendidos</h2></div><button className="text-button">Gestionar</button></div>
-        {[
-          { n: 'Arroz chaufa', u: 42, v: 1176 }, { n: 'Lomo saltado', u: 35, v: 1260 }, { n: 'Ceviche', u: 29, v: 986 },
-        ].map((d, i) => <div className="product-rank" key={d.n}><b>0{i+1}</b><img src="/assets/chaufa.png"/><div><strong>{d.n}</strong><span>{d.u} unidades</span></div><em>S/ {d.v.toLocaleString()}</em></div>)}
+        {topProducts.length === 0 ? <div className="empty-state"><p>Aún no hay ventas registradas.</p></div> :
+        topProducts.map((d, i) => <div className="product-rank" key={d.name}><b>0{i+1}</b><img src="/assets/chaufa.png"/><div><strong>{d.name}</strong><span>{d.units} unidades</span></div><em>{fmt(d.total)}</em></div>)}
       </article>
       <article className="panel payment-split">
         <div className="panel-head"><div><p className="eyebrow">COBROS</p><h2>Métodos de pago</h2></div></div>
-        <div className="donut"><div><strong>128</strong><span>pagos</span></div></div>
-        <div className="legend"><p><i className="cash-color"/>Efectivo <strong>S/ 2,610</strong><span>61%</span></p><p><i className="yape-color"/>Yape <strong>S/ 1,670</strong><span>39%</span></p></div>
+        <div className="donut" style={{ background: `conic-gradient(#d56544 0 ${cashPct}%,#5a6554 ${cashPct}% 100%)` }}><div><strong>{paidPayments.length}</strong><span>pagos</span></div></div>
+        <div className="legend"><p><i className="cash-color"/>Efectivo <strong>{fmt(cashTotal)}</strong><span>{cashPct}%</span></p><p><i className="yape-color"/>Yape <strong>{fmt(yapeTotal)}</strong><span>{totalPaid > 0 ? 100 - cashPct : 0}%</span></p></div>
       </article>
     </section>
   </div>
@@ -365,11 +436,101 @@ function KitchenApp({ role }: { role: Role }) {
 }
 
 function CashierApp({ role }: { role: Role }) {
+  const [orders, setOrders] = useState<Order[]>([])
+  const [tables, setTables] = useState<TableInfo[]>([])
+  const [payments, setPayments] = useState<Payment[]>([])
+  const [loading, setLoading] = useState(true)
+  const [actingId, setActingId] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    const unsubO = subscribeOrders((items) => { setOrders(items); setLoading(false) })
+    const unsubT = subscribeTables(setTables)
+    const unsubP = subscribePayments(setPayments)
+    return () => { unsubO(); unsubT(); unsubP() }
+  }, [])
+
+  const fmt = (n: number) => `S/ ${n.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+
+  const orderTotal = (o: Order) => o.items.reduce((s, i) => s + i.price * i.quantity, 0)
+
+  const dueOrders = orders.filter((o) => ['delivered', 'pending_payment'].includes(o.status) && !payments.some((p) => p.orderId === o.id && p.status === 'paid'))
+  const today = new Date().setHours(0, 0, 0, 0)
+  const todayPaid = payments.filter((p) => p.status === 'paid' && p.createdAt >= today)
+  const cashToday = todayPaid.filter((p) => p.method === 'cash').reduce((s, p) => s + p.amount, 0)
+  const yapeToday = todayPaid.filter((p) => p.method === 'yape').reduce((s, p) => s + p.amount, 0)
+
+  const handleVerify = async (paymentId: string, status: 'paid' | 'rejected') => {
+    setActingId(paymentId)
+    setError(null)
+    try {
+      await verifyPayment(paymentId, status)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error al actualizar el pago.')
+    } finally {
+      setActingId(null)
+    }
+  }
+
+  const handleCash = async (order: Order) => {
+    setActingId(order.id)
+    setError(null)
+    try {
+      await registerCashPayment(order.id, orderTotal(order))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error al registrar el pago.')
+    } finally {
+      setActingId(null)
+    }
+  }
+
+  const pendingYape = payments.filter((p) => p.status === 'pending_verification' && p.method === 'yape')
+
   return <div className="ops-shell cashier-shell">
-    <header className="ops-header"><Logo /><div className="ops-title"><Icon name="cash" /><div><strong>Panel de caja</strong><span>Turno de caja 01</span></div></div><div className="ops-right"><div className="live"><i /> Sincronizado</div><button className="icon-button"><Icon name="bell" /></button></div></header>
+    <header className="ops-header"><Logo /><div className="ops-title"><Icon name="cash" /><div><strong>Panel de caja</strong><span>Turno de caja 01</span></div></div><div className="ops-right"><div className="live"><i /> Sincronizado</div><button className="icon-button"><Icon name="bell" />{pendingYape.length > 0 && <b>{pendingYape.length}</b>}</button></div></header>
     <main className="cashier-main"><section className="accounts"><div className="section-title"><div><p className="eyebrow">CUENTAS ABIERTAS</p><h1>Mesas por cobrar</h1></div></div>
-      <div className="empty-requests"><div><Icon name="check" /></div><h3>Todas las cuentas están al día</h3><p>Los pedidos pendientes de pago aparecerán aquí en tiempo real.</p></div>
-    </section></main><LogoutButton role={role} />
+      {loading ? <div className="loading-state"><div className="login-spinner" /><p>Cargando cuentas…</p></div> :
+      dueOrders.length === 0 ? <div className="empty-requests"><div><Icon name="check" /></div><h3>Todas las cuentas están al día</h3><p>Los pedidos pendientes de pago aparecerán aquí en tiempo real.</p></div> :
+      dueOrders.map((o) => {
+        const table = tables.find((t) => t.id === o.tableId)
+        return <div className="account-row" key={o.id}>
+          <div className="account-icon due"><Icon name="wallet" size={18} /></div>
+          <div><strong>Mesa {table?.number ?? '?'}</strong><span>#{o.id.slice(-4)} · {o.items.reduce((s, i) => s + i.quantity, 0)} productos</span></div>
+          <strong>{fmt(orderTotal(o))}</strong>
+          <span>{new Date(o.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</span>
+          <button className="pay-button" style={{ gridRow: 'auto', width: 'auto', padding: '8px 14px' }} disabled={actingId === o.id} onClick={() => handleCash(o)}>
+            {actingId === o.id ? 'Registrando…' : 'Cobrar'}
+          </button>
+        </div>
+      })}
+
+      <div className="section-title" style={{ marginTop: 30 }}><div><p className="eyebrow">POR VERIFICAR</p><h1>Comprobantes Yape</h1></div></div>
+      {pendingYape.length === 0 ? <div className="empty-state"><p>No hay comprobantes pendientes.</p></div> :
+      pendingYape.map((p) => {
+        const order = orders.find((o) => o.id === p.orderId)
+        const table = tables.find((t) => t.id === order?.tableId)
+        return <div className="account-row" key={p.id}>
+          <div className="account-icon prep"><b className="yape-dot">Y</b></div>
+          <div><strong>Mesa {table?.number ?? '?'}</strong><span>Ref: {p.reference || '—'}</span></div>
+          <strong>{fmt(p.amount)}</strong>
+          <span>{new Date(p.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</span>
+          <div className="row-actions">
+            <button className="confirm-yes" style={{ padding: '8px 12px', borderRadius: 8, border: 0, cursor: 'pointer' }} disabled={actingId === p.id} onClick={() => handleVerify(p.id, 'paid')}>Aprobar</button>
+            <button className="confirm-no" style={{ padding: '8px 12px', borderRadius: 8, border: 0, cursor: 'pointer' }} disabled={actingId === p.id} onClick={() => handleVerify(p.id, 'rejected')}>Rechazar</button>
+          </div>
+        </div>
+      })}
+
+      {error && <div className="login-error" style={{ marginTop: 16 }}>{error}</div>}
+    </section>
+    <aside className="checkout">
+      <div className="checkout-head"><span>RESUMEN DEL TURNO</span><h2>Arqueo de hoy</h2><p>Se actualiza en tiempo real con cada cobro.</p></div>
+      <div className="total-line"><span>Efectivo</span><strong>{fmt(cashToday)}</strong></div>
+      <div className="total-line"><span>Yape</span><strong>{fmt(yapeToday)}</strong></div>
+      <div className="total-line"><span>Total cobrado</span><strong>{fmt(cashToday + yapeToday)}</strong></div>
+      <p className="release-note">Los totales coinciden con los pagos verificados registrados en el sistema.</p>
+    </aside>
+    </main><LogoutButton role={role} />
   </div>
 }
 
@@ -406,6 +567,70 @@ function WaiterApp({ role }: { role: Role }) {
       </aside>
       </div>
     </main><LogoutButton role={role} />
+  </div>
+}
+
+function PayTab({ orders, tables, selectedTable }: { orders: Order[]; tables: TableInfo[]; selectedTable: string }) {
+  const [paying, setPaying] = useState<Order | null>(null)
+  const [method, setMethod] = useState<Payment['method'] | null>(null)
+  const [reference, setReference] = useState('')
+  const [proofUrl, setProofUrl] = useState<string | null>(null)
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const orderTotal = (o: Order) => o.items.reduce((s, i) => s + i.price * i.quantity, 0)
+  const dueOrders = orders.filter((o) => ['delivered', 'pending_payment'].includes(o.status))
+  const balance = dueOrders.reduce((s, o) => s + orderTotal(o), 0)
+  const fmt = (n: number) => `S/ ${n.toFixed(2)}`
+
+  const handleSubmit = async () => {
+    if (!paying || !method) return
+    setSending(true)
+    setError(null)
+    try {
+      await createPayment(paying.id, orderTotal(paying), method, reference.trim(), proofUrl)
+      setPaying(null)
+      setMethod(null)
+      setReference('')
+      setProofUrl(null)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error al enviar el pago.')
+    } finally {
+      setSending(false)
+    }
+  }
+
+  return <div className="client-page">
+    <p className="eyebrow">TU CUENTA</p>
+    <h1>Pagos</h1>
+    <div className="balance-card"><span>SALDO PENDIENTE</span><strong>{fmt(balance)}</strong><p>{dueOrders.length} pedidos por pagar</p></div>
+    {dueOrders.length === 0 ? <p className="page-intro">No tienes pedidos pendientes de pago.</p> :
+      dueOrders.map((o) => {
+        const table = tables.find((t) => t.id === o.tableId)
+        return <div className="client-order-card" key={o.id} style={{ marginBottom: 10 }}>
+          <div><span>PEDIDO #{o.id.slice(-4)}</span><b>Mesa {table?.number ?? '?'}</b></div>
+          <div className="order-total"><span>{o.items.reduce((s, i) => s + i.quantity, 0)} productos</span><strong>{fmt(orderTotal(o))}</strong></div>
+          <button className="client-submit" style={{ marginTop: 10 }} onClick={() => { setPaying(o); setMethod(null); setReference(''); setProofUrl(null) }}>Pagar este pedido <Icon name="arrow" /></button>
+        </div>
+      })}
+
+    {paying && <div className="modal-backdrop" onClick={() => !sending && setPaying(null)}>
+      <div className="attention-modal" onClick={(e) => e.stopPropagation()}>
+        {!method ? <>
+          <div className="attention-heading"><div className="attention-icon"><Icon name="wallet" /></div><div><span>PEDIDO #{paying.id.slice(-4)}</span><h2>¿Cómo pagas?</h2></div><button onClick={() => setPaying(null)}>×</button></div>
+          <p className="attention-intro">Total a pagar: <strong>{fmt(orderTotal(paying))}</strong></p>
+          <button className="client-pay" onClick={() => setMethod('cash')}><Icon name="cash" /><div><strong>Efectivo</strong><span>Paga directamente en caja</span></div><Icon name="arrow" /></button>
+          <button className="client-pay" onClick={() => setMethod('yape')}><b className="yape-dot">Y</b><div><strong>Yape</strong><span>Envía tu comprobante para verificar</span></div><Icon name="arrow" /></button>
+        </> : <>
+          <div className="attention-heading"><div className="attention-icon"><Icon name="check" /></div><div><span>CONFIRMAR PAGO</span><h2>{method === 'cash' ? 'Pago en efectivo' : 'Pago con Yape'}</h2></div><button onClick={() => setMethod(null)}>×</button></div>
+          <p className="attention-intro">{method === 'cash' ? 'Confirma y acércate a caja para completar el pago. El cajero lo registrará al recibir tu dinero.' : 'Realiza el pago en la app de Yape y escribe el número de operación. Caja lo verificará en minutos.'}</p>
+          {method === 'yape' && <label className="form-label">Número de operación Yape<input className="attention-input" value={reference} onChange={(e) => setReference(e.target.value)} placeholder="Ej. 123456789" /></label>}
+          <button className="attention-submit" disabled={sending || (method === 'yape' && !reference.trim())} onClick={handleSubmit}>
+            {sending ? 'Enviando…' : method === 'cash' ? 'Avisar a caja que pagaré en efectivo' : 'Enviar comprobante'}
+          </button>
+        </>}
+      </div>
+    </div>}
   </div>
 }
 
@@ -510,11 +735,7 @@ function ClientApp({ role }: { role: Role }) {
         <div className="order-total"><span>{o.items.length} productos</span><strong>S/ {o.items.reduce((s, i) => s + i.price * i.quantity, 0).toFixed(2)}</strong></div>
       </div>)}
     </div>}
-    {tab === 'pay' && <div className="client-page"><p className="eyebrow">TU CUENTA</p><h1>Pagos</h1>
-      <div className="balance-card"><span>SALDO PENDIENTE</span><strong>S/ {orders.filter((o) => o.status === 'delivered' || o.status === 'pending_payment').reduce((s, o) => s + o.items.reduce((ss, i) => ss + i.price * i.quantity, 0), 0).toFixed(2)}</strong><p>{orders.filter((o) => o.status === 'delivered').length} pedidos entregados</p></div>
-      <h3>Elige cómo pagar</h3><button className="client-pay"><Icon name="cash" /><div><strong>Efectivo</strong><span>Paga directamente en caja</span></div><Icon name="arrow" /></button>
-      <button className="client-pay"><b className="yape-dot">Y</b><div><strong>Yape</strong><span>Adjunta tu comprobante</span></div><Icon name="arrow" /></button>
-    </div>}
+    {tab === 'pay' && <PayTab orders={orders} tables={tables} selectedTable={selectedTable} />}
     {tab === 'review' && <div className="client-page"><p className="eyebrow">SOLO PARA NOSOTROS</p><h1>Cuéntanos tu experiencia</h1><p className="page-intro">Tu opinión es privada y solo será leída por la administración de Casa Misti.</p>
       <div className="rating">{[1, 2, 3, 4, 5].map((n) => <button key={n}>★</button>)}</div>
       <label className="form-label">Tu comentario</label><textarea placeholder="Cuéntanos qué ocurrió o cómo podemos mejorar…" />

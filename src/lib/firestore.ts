@@ -13,8 +13,14 @@ import {
   getDoc,
   type Unsubscribe,
 } from 'firebase/firestore'
-import { db, auth } from './firebase'
+import { db as dbNullable, auth as authNullable } from './firebase'
+import type { Firestore, Auth } from 'firebase/firestore'
 import type { MenuItem, Category, TableInfo, Order, ServiceRequest, OrderItem, Payment } from '../types'
+
+// La app solo monta las vistas de datos cuando firebaseInitError es null,
+// por lo que estas instancias existen en todos los flujos que llegan aquí.
+const db = dbNullable as Firestore
+const auth = authNullable as Auth
 
 export function subscribeProducts(onData: (items: MenuItem[]) => void): Unsubscribe {
   return onSnapshot(collection(db, 'products'), (snap) => {
