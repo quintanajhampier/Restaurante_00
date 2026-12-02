@@ -634,6 +634,27 @@ function PayTab({ orders, tables, selectedTable }: { orders: Order[]; tables: Ta
   </div>
 }
 
+function DetailModal({ product, onAdd, onClose }: { product: MenuItem; onAdd: (p: MenuItem, note: string) => void; onClose: () => void }) {
+  const [note, setNote] = useState('')
+  return <div className="modal-backdrop" onClick={onClose}>
+    <div className="product-modal" onClick={(e) => e.stopPropagation()}>
+      <button className="modal-close" onClick={onClose}>×</button>
+      <img src={product.imageUrl || '/assets/chaufa.png'} />
+      <div>
+        <h2>{product.name}</h2>
+        <p>{product.description}</p>
+        <label>Observaciones</label>
+        <textarea
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          placeholder="Ej. sin cebolla, ají aparte…"
+        />
+        <button onClick={() => { onAdd(product, note.trim()); onClose() }}>Agregar · S/ {product.price.toFixed(2)}</button>
+      </div>
+    </div>
+  </div>
+}
+
 function ClientApp({ role }: { role: Role }) {
   const { user } = useAuth()
   const [tab, setTab] = useState<'menu' | 'orders' | 'pay' | 'review'>('menu')
@@ -662,19 +683,36 @@ function ClientApp({ role }: { role: Role }) {
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0)
   const cartTotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0)
 
-  const addToCart = (product: MenuItem) => {
+  const addToCart = (product: MenuItem, note = '') => {
     setCart((prev) => {
       const existing = prev.find((i) => i.productId === product.id)
       if (existing) return prev.map((i) => i.productId === product.id ? { ...i, quantity: i.quantity + 1 } : i)
-      return [...prev, { productId: product.id, name: product.name, price: product.price, quantity: 1 }]
+      return [...prev, { productId: product.id, name: product.name, price: product.price, quantity: 1, note }]
     })
   }
+
+  const changeQty = (productId: string, delta: number) => {
+    setCart((prev) => prev
+      .map((i) => i.productId === productId ? { ...i, quantity: Math.max(0, i.quantity + delta) } : i)
+      .filter((i) => i.quantity > 0))
+  }
+
+  const removeItem = (productId: string) => {
+    setCart((prev) => prev.filter((i) => i.productId !== productId))
+  }
+
+  const setItemNote = (productId: string, note: string) => {
+    setCart((prev) => prev.map((i) => i.productId === productId ? { ...i, note } : i))
+  }
+
+  const [orderNote, setOrderNote] = useState('')
 
   const handleSendOrder = async () => {
     if (cart.length === 0 || !selectedTable) return
     try {
-      await createOrder(selectedTable, cart, '')
+      await createOrder(selectedTable, cart, orderNote.trim())
       setCart([])
+      setOrderNote('')
       setSent(false)
       setTab('orders')
     } catch (err) {
@@ -743,8 +781,46 @@ function ClientApp({ role }: { role: Role }) {
     </div>}
     <nav className="client-nav"><button className={tab === 'menu' ? 'active' : ''} onClick={() => setTab('menu')}><Icon name="grid" /><span>Menú</span></button><button className={tab === 'orders' ? 'active' : ''} onClick={() => setTab('orders')}><Icon name="bag" /><span>Pedidos</span></button><button className={tab === 'pay' ? 'active' : ''} onClick={() => setTab('pay')}><Icon name="wallet" /><span>Pagos</span></button><button className={tab === 'review' ? 'active' : ''} onClick={() => setTab('review')}><Icon name="message" /><span>Opinión</span></button></nav>
     {cartCount > 0 && tab === 'menu' && <button className="cart-bar" onClick={() => setSent(true)}><span><b>{cartCount}</b> Ver mi pedido</span><strong>S/ {cartTotal.toFixed(2)} <Icon name="arrow" /></strong></button>}
-    {detail && <div className="modal-backdrop" onClick={() => setDetail(null)}><div className="product-modal" onClick={(e) => e.stopPropagation()}><button className="modal-close" onClick={() => setDetail(null)}>×</button><img src={detail.imageUrl || '/assets/chaufa.png'} /><div><h2>{detail.name}</h2><p>{detail.description}</p><label>Observaciones</label><textarea placeholder="Ej. sin cebolla, ají aparte…" /><button onClick={() => { addToCart(detail); setDetail(null) }}>Agregar · S/ {detail.price.toFixed(2)}</button></div></div></div>}
-    {sent && <div className="modal-backdrop"><div className="confirm-modal"><div className="confirm-icon"><Icon name="check" /></div><h2>¡Pedido listo para enviar!</h2><p>Se creará un pedido para tu mesa. El restaurante deberá aprobarlo antes de enviarlo a cocina.</p><div><span>Total</span><strong>S/ {cartTotal.toFixed(2)}</strong></div><button onClick={handleSendOrder}>Confirmar y enviar pedido</button><button className="ghost" onClick={() => setSent(false)}>Seguir explorando</button></div></div>}
+    {detail && <DetailModal product={detail} onAdd={addToCart} onClose={() => setDetail(null)} />}
+    {sent && <div className="modal-backdrop" onClick={() => setSent(false)}>
+      <div className="cart-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="form-modal-head"><h2>Tu pedido</h2><button className="modal-close" onClick={() => setSent(false)}><Icon name="close" size={18}/></button></div>
+        <div className="cart-items">
+          {cart.length === 0 && <div className="empty-state"><p>Tu carrito está vacío.</p></div>}
+          {cart.map((item) => <div className="cart-item" key={item.productId}>
+            <div className="cart-item-info">
+              <strong>{item.name}</strong>
+              <span>S/ {item.price.toFixed(2)} c/u</span>
+            </div>
+            <div className="qty-controls">
+              <button onClick={() => changeQty(item.productId, -1)} aria-label="Quitar uno">−</button>
+              <b>{item.quantity}</b>
+              <button onClick={() => changeQty(item.productId, 1)} aria-label="Agregar uno">+</button>
+            </div>
+            <div className="cart-item-total">S/ {(item.price * item.quantity).toFixed(2)}</div>
+            <button className="cart-item-remove" onClick={() => removeItem(item.productId)} aria-label="Quitar del pedido"><Icon name="trash" size={14}/></button>
+            <input
+              className="cart-item-note"
+              value={item.note ?? ''}
+              onChange={(e) => setItemNote(item.productId, e.target.value)}
+              placeholder="Ej. sin ají, más cremas…"
+            />
+          </div>)}
+        </div>
+        <label className="form-label">Nota para todo el pedido (opcional)</label>
+        <textarea
+          className="cart-order-note"
+          value={orderNote}
+          onChange={(e) => setOrderNote(e.target.value)}
+          placeholder="Ej. entregar todo junto, es para llevar…"
+        />
+        <div className="confirm-modal" style={{ boxShadow: 'none', margin: 0, padding: '12px 0 0' }}>
+          <div><span>Total</span><strong>S/ {cartTotal.toFixed(2)}</strong></div>
+          <button className="client-submit" onClick={handleSendOrder} disabled={cart.length === 0}>Confirmar y enviar pedido <Icon name="arrow" /></button>
+          <button className="ghost" onClick={() => setSent(false)}>Seguir explorando</button>
+        </div>
+      </div>
+    </div>}
     {attention && <div className="modal-backdrop" onClick={() => setAttention(false)}><div className="attention-modal" onClick={(e) => e.stopPropagation()}>
       {!attentionSent ? <>
         <div className="attention-heading"><div className="attention-icon"><Icon name="bell" /></div><div><span>SOLICITAR ATENCIÓN</span><h2>¿Qué necesitas?</h2></div><button onClick={() => setAttention(false)}>×</button></div>
