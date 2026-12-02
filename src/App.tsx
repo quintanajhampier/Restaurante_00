@@ -14,7 +14,7 @@ import {
   createOrder, updateOrderStatus,
   createServiceRequest, updateServiceRequestStatus,
 } from './lib/firestore'
-import { uploadProductImage, uploadPaymentProof } from './lib/storage'
+import { uploadProductImage } from './lib/storage'
 
 const adminNav = [
   ['dashboard', 'Vista general', 'grid'], ['products', 'Productos', 'bag'],
@@ -148,6 +148,7 @@ function ProductForm({ product, categories, onClose }: { product: MenuItem | nul
   const [category, setCategory] = useState(product?.category ?? (categories[0]?.id ?? ''))
   const [isAvailable, setIsAvailable] = useState(product?.isAvailable ?? true)
   const [imageUrl, setImageUrl] = useState(product?.imageUrl ?? '')
+  const [imagePublicId, setImagePublicId] = useState<string>(product?.imagePublicId ?? '')
   const [uploading, setUploading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -159,8 +160,9 @@ function ProductForm({ product, categories, onClose }: { product: MenuItem | nul
     setUploading(true)
     setError(null)
     try {
-      const url = await uploadProductImage(file)
-      setImageUrl(url)
+      const result = await uploadProductImage(file)
+      setImageUrl(result.url)
+      setImagePublicId(result.publicId)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error al subir la imagen.')
     } finally {
@@ -174,7 +176,7 @@ function ProductForm({ product, categories, onClose }: { product: MenuItem | nul
     if (price < 0) { setError('El precio no puede ser negativo.'); return }
     setSaving(true)
     try {
-      const data = { name: name.trim(), description: description.trim(), price, category, imageUrl, isAvailable }
+      const data = { name: name.trim(), description: description.trim(), price, category, imageUrl, imagePublicId, isAvailable }
       if (product) {
         await updateProduct(product.id, data)
       } else {

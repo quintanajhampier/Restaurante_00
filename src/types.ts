@@ -93,6 +93,7 @@ export interface MenuItem {
   price: number
   category: string
   imageUrl: string
+  imagePublicId: string
   isAvailable: boolean
   createdAt: number
 }
