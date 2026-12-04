@@ -2,37 +2,44 @@
 
 ## Product intent & audience
 
-- **Casa Misti** is a restaurant management admin panel (internal staff tool, not consumer-facing).
+- **Casa Misti**: restaurant management app for a single restaurant (explicitly NOT multitenant).
 - Spanish-language UI throughout.
-- Primary user is a **propietario (owner)** who manages the full restaurant operation.
-- Features/admin tabs: Vista general, Productos, Equipo y permisos, Ventas y reportes, Reseñas privadas, Mesas y QR, Gastos e insumos.
+- Roles in scope: Administrador (owner), Trabajador, Mesero, Chef, Cliente. Owner panel + waiter panel + customer view (QR orders, private reviews/opinion tab).
+- Modules: Vista general (dashboard), Productos, Equipo y permisos, Ventas y reportes, Reseñas privadas, Mesas y QR, Gastos e insumos, plus Cocina, Caja, Mesero and Cliente panels.
 
 ## Brand personality & voice
 
-- Login screen branded as **Salvia** (likely a sub-brand or app shell name for Casa Misti).
-- Tone: clear, direct, supportive Spanish. Error messages are user-friendly and specific.
+- Login screen branded **Salvia** (assumed app-shell name for Casa Misti).
+- Tone: clear, direct, supportive Spanish; specific user-friendly error messages.
 
 ## Visual design & UX direction
 
-- Login screen uses a **greenish-gray (verde grisáceo)** background per the established design.
-- Admin panel uses a tabbed interface with seven top-level sections.
-- Auth flow: Firebase Auth (Email/Password + Anonymous enabled) → query `employees/{uid}` in Firestore → validate `role` and `status` → grant access or show specific error.
-- Session persistence: reload should keep the user logged in without re-authenticating.
-- Error UX: three distinct messages for wrong credentials, inactive/unassigned account, and no connection.
+- User considers current colors and shape/layout "perfect" — design must be preserved; only functional restructuring allowed.
+- Tabbed admin interface with seven top-level sections.
+- Error UX: distinct messages for wrong credentials, inactive/unassigned account, no connection.
+- User wants the payment-method pie chart on dashboard removed/replaced with a more legible visualization.
 
 ## Decisions, constraints & rationale
 
-- **Firebase** is the backend: Authentication + Firestore.
-- Firestore rules (from `firestore.rules`) have been published to production.
-- Employee model stored in Firestore collection `employees`, keyed by Firebase Auth UID.
-- Document fields: `role` ("owner"), `status` ("active"), `email`, `fullName`.
-- Owner UID: `1xo464Z08TYWXFpW2I2CnAb2T3m2`.
-- Only users with a valid `role` and `status === "active"` can access the panel; others are blocked with a contact-the-owner message.
-- Environment variables for Firebase config are configured and the build is passing.
+- Backend: Firebase (Auth Email/Password + Anonymous; Firestore). Firestore rules already published; env vars configured, build passing.
+- Employee model: Firestore collection `employees` keyed by Auth UID; fields `role` ("owner"), `status` ("active"), `email`, `fullName`. Owner UID: `1xo464Z08TYWXFpW2I2CnAb2T3m2`. Access requires valid role + active status.
+- Audit findings (to fix, per module):
+  - Gastos, Equipo, Ventas/Reportes, Reseñas admin use `GenericModule` with hardcoded rows; no Firestore collections exist for gastos, empleados, asistencia, reseñas yet.
+  - "Nuevo registro" buttons are dead (repair in Gastos, remove in Reseñas; remove repetitive day/week/month filter strip in Equipo).
+  - Customer review form (Opinión tab) saves nothing — no submit wired.
+  - Notification bell/badge counts are hardcoded.
+  - Cash payments use two non-atomic writes, no idempotency (double-charge risk).
+  - Kitchen shows internal table IDs, not table numbers; `preparedAt` set on "preparación" instead of "ready".
+  - Payment chart only handles "efectivo"/"Yape".
+- Already working and preserved: productos, mesas, pedidos, solicitudes de atención, pagos Yape — all use real `onSnapshot` listeners; cliente carrito, cocina→mesero flow, Yape comprobante verification are real-data.
+- Required architecture: real-time Firestore everywhere (onSnapshot), loading/error/confirmation/disconnect states, no duplicate listeners or memory leaks, idempotent payment ops, timezone-reliable timestamps for reports.
+- Role-based permissions must be enforced in Firestore Security Rules, not just UI hiding. No multitenancy; no invented collection names — inspect existing structure first.
+- Chef marking order "ready" must notify waiter panel; waiter status updates must reach customer; customer requests (cremas, adicionales, bebidas, atención) must reach waiter in real time.
 
 ## Open questions & assumptions
 
-- Login flow is staged for first real test but not yet confirmed working in the Preview.
-- Whether non-owner roles (e.g., staff with limited tabs) exist or are defined yet is unclear — currently only the owner role is documented.
-- Relationship between "Salvia" (login brand) and "Casa Misti" (product) not fully clarified; assumed Salvia is the app/shell name.
-- Anonymous auth is enabled but its intended use case (e.g., QR-based customer views) is not yet confirmed.
+- Login flow staged but not yet confirmed working in Preview.
+- Non-owner roles are required by the audit (trabajador, mesero, chef, cliente) but schema/permissions for them not yet defined.
+- Salvia vs Casa Misti relationship still unclarified.
+- Anonymous auth use case (possibly QR customer views) unconfirmed.
+- Whether removal of the "campaña global" banner across panels is needed depends on whether it has a real function.
