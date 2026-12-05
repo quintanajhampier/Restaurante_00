@@ -2,44 +2,39 @@
 
 ## Product intent & audience
 
-- **Casa Misti**: restaurant management app for a single restaurant (explicitly NOT multitenant).
+- **Casa Misti**: restaurant management app ("Salvia" is the branded app-shell/login name) for a single restaurant (explicitly NOT multitenant).
 - Spanish-language UI throughout.
-- Roles in scope: Administrador (owner), Trabajador, Mesero, Chef, Cliente. Owner panel + waiter panel + customer view (QR orders, private reviews/opinion tab).
-- Modules: Vista general (dashboard), Productos, Equipo y permisos, Ventas y reportes, Reseñas privadas, Mesas y QR, Gastos e insumos, plus Cocina, Caja, Mesero and Cliente panels.
+- Panels: Administrador, Cliente, Cocina, Caja, Mesero. Login working. Roles: owner, trabajador, mesero, chef, cliente (anonymous).
+- User demands technical audits with concrete file/function/collection evidence, tables, and no generic explanations; no redesign, no invented collections, no rule changes without approval.
 
 ## Brand personality & voice
 
-- Login screen branded **Salvia** (assumed app-shell name for Casa Misti).
-- Tone: clear, direct, supportive Spanish; specific user-friendly error messages.
+- Clear, direct, supportive Spanish; specific user-facing error messages.
 
 ## Visual design & UX direction
 
-- User considers current colors and shape/layout "perfect" — design must be preserved; only functional restructuring allowed.
-- Tabbed admin interface with seven top-level sections.
-- Error UX: distinct messages for wrong credentials, inactive/unassigned account, no connection.
-- User wants the payment-method pie chart on dashboard removed/replaced with a more legible visualization.
+- User considers current colors, shapes, layout "perfect" — preserve design; only functional changes allowed.
+- Tabbed admin interface with seven sections (Vista general, Productos, Equipo, Ventas/Reportes, Reseñas, Mesas y QR, Gastos e insumos).
+- Dashboard payment pie chart to be replaced with a more legible visualization.
 
 ## Decisions, constraints & rationale
 
-- Backend: Firebase (Auth Email/Password + Anonymous; Firestore). Firestore rules already published; env vars configured, build passing.
-- Employee model: Firestore collection `employees` keyed by Auth UID; fields `role` ("owner"), `status` ("active"), `email`, `fullName`. Owner UID: `1xo464Z08TYWXFpW2I2CnAb2T3m2`. Access requires valid role + active status.
-- Audit findings (to fix, per module):
-  - Gastos, Equipo, Ventas/Reportes, Reseñas admin use `GenericModule` with hardcoded rows; no Firestore collections exist for gastos, empleados, asistencia, reseñas yet.
-  - "Nuevo registro" buttons are dead (repair in Gastos, remove in Reseñas; remove repetitive day/week/month filter strip in Equipo).
-  - Customer review form (Opinión tab) saves nothing — no submit wired.
-  - Notification bell/badge counts are hardcoded.
-  - Cash payments use two non-atomic writes, no idempotency (double-charge risk).
-  - Kitchen shows internal table IDs, not table numbers; `preparedAt` set on "preparación" instead of "ready".
-  - Payment chart only handles "efectivo"/"Yape".
-- Already working and preserved: productos, mesas, pedidos, solicitudes de atención, pagos Yape — all use real `onSnapshot` listeners; cliente carrito, cocina→mesero flow, Yape comprobante verification are real-data.
-- Required architecture: real-time Firestore everywhere (onSnapshot), loading/error/confirmation/disconnect states, no duplicate listeners or memory leaks, idempotent payment ops, timezone-reliable timestamps for reports.
-- Role-based permissions must be enforced in Firestore Security Rules, not just UI hiding. No multitenancy; no invented collection names — inspect existing structure first.
-- Chef marking order "ready" must notify waiter panel; waiter status updates must reach customer; customer requests (cremas, adicionales, bebidas, atención) must reach waiter in real time.
+- Backend: Firebase — single init in `src/lib/firebase.ts`, project `restaurante-00`, one shared instance across all panels. Auth Email/Password + Anonymous. Firestore rules published.
+- Real data flows working: productos, mesas, pedidos (from cocina onward), `service_requests` (mesero ↔ cliente real-time works), `subscribeOrders/Payments/Tables/ServiceRequests/Products` all `onSnapshot` with proper unsubscribe cleanup.
+- **Root cause of "confirmar pedido" failure (audited, not yet fixed)**: rules/code mismatch —
+  - `createOrder` writes real `totalAmount` but rules require `totalAmount == 0` → `permission-denied`; nothing propagates downstream.
+  - Rules allow payment `create` only to `cashier` role → anonymous client can't create payments.
+  - Caja writes `status:'paid'` but rules forbid cashier setting `paid` (backend-only) → cash + Yape verification blocked for cashier role.
+  - Kitchen rules only allow transitions from `accepted/preparing/ready`; new orders start `pending_review` and `delivered` transition also blocked.
+  - Conclusion: architecture is correct (single project, correct collections, real listeners); failures are all Firestore Security Rules vs. frontend writes. Fix requires rule changes (pending user approval) since user forbids changing rules unilaterally.
+- Known secondary issues: cliente Opinión form has no submit handler; mesero has no `orders` listener (only service requests); cocina shows internal `tableId` not table number; `registerCashPayment` uses two non-atomic writes without idempotency; Gastos/Equipo/Reportes/Reseñas admin use `GenericModule` with hardcoded rows and dead "Nuevo registro" buttons; listeners lack error callbacks (silent permission failures); payment chart hardcoded to efectivo/Yape; chef sets `preparedAt` on "preparación" not "ready"; notification badge counts hardcoded.
+- Constraints: role permissions must be enforced in Security Rules, not just UI; no invented collection names — inspect real structure first (`orders`, `payments`, `service_requests`, `tables`, `products`, `employees`); timezone-reliable timestamps for reports; no duplicate listeners.
 
 ## Open questions & assumptions
 
-- Login flow staged but not yet confirmed working in Preview.
-- Non-owner roles are required by the audit (trabajador, mesero, chef, cliente) but schema/permissions for them not yet defined.
-- Salvia vs Casa Misti relationship still unclarified.
-- Anonymous auth use case (possibly QR customer views) unconfirmed.
-- Whether removal of the "campaña global" banner across panels is needed depends on whether it has a real function.
+- Salvia vs Casa Misti naming relationship unclarified.
+- Non-owner role schemas/permissions (trabajador, mesero, chef, cliente) not yet defined; `employees/{uid}` keyed by Auth UID with `role`, `status`, `email`, `fullName`; owner UID `1xo464Z08TYWXFpW2I2CnAb2T3m2`.
+- Anonymous auth confirmed in use for client panel; broader QR use case unconfirmed.
+- Whether the "campaña global" banner has a real function (removal pending).
+- Composite Firestore indexes: none needed yet (no combined orderBy+where queries).
+- Awaiting user approval before fixing rules and the non-atomic caja payment flow.
