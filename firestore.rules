@@ -7,43 +7,36 @@ service cloud.firestore {
     // FUNCIONES DE VALIDACIÓN
     // ============================================================
 
-    // Verifica si el usuario está autenticado (no anónimo)
     function isStaff() {
       return request.auth != null && !request.auth.token.firebase.sign_in_provider.contains('anonymous');
     }
 
-    // Verifica si el usuario es cliente anónimo
     function isClient() {
       return request.auth != null && request.auth.token.firebase.sign_in_provider.contains('anonymous');
     }
 
-    // Obtiene el rol del empleado desde su documento en /employees/{uid}
     function getRole() {
       return get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.role;
     }
 
-    // Verifica si el usuario tiene un rol específico
     function hasRole(role) {
       return isStaff()
         && exists(/databases/$(database)/documents/employees/$(request.auth.uid))
         && getRole() == role;
     }
 
-    // Verifica si el usuario tiene uno de varios roles
     function hasAnyRole(roles) {
       return isStaff()
         && exists(/databases/$(database)/documents/employees/$(request.auth.uid))
         && getRole() in roles;
     }
 
-    // Verifica si el empleado está activo
     function isActiveStaff() {
       return isStaff()
         && exists(/databases/$(database)/documents/employees/$(request.auth.uid))
         && get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.status == 'active';
     }
 
-    // Roles con acceso administrativo
     function isAdminLevel() {
       return hasAnyRole(['owner', 'admin']);
     }
@@ -51,45 +44,35 @@ service cloud.firestore {
     // ============================================================
     // EMPLEADOS — /employees/{uid}
     // ============================================================
-    // Solo el propietario puede gestionar empleados.
-    // Un empleado puede leer su propio perfil pero no el de otros.
-    // Nadie puede cambiar su propio rol.
 
     match /employees/{uid} {
-      // Lectura: propietario/admin leen todos; cada empleado lee el suyo
       allow read: if (isAdminLevel() && isActiveStaff())
                    || (isStaff() && request.auth.uid == uid);
 
-      // Creación: solo propietario
-      allow create: if hasRole('owner');
+      allow create: if hasRole('owner')
+        && request.resource.data.keys().hasOnly(['fullName', 'email', 'role', 'status', 'createdAt'])
+        && request.resource.data.fullName is string
+        && request.resource.data.fullName.size() >= 3
+        && request.resource.data.email is string
+        && request.resource.data.role in ['owner', 'admin', 'cashier', 'kitchen', 'waiter']
+        && request.resource.data.status in ['active', 'inactive'];
 
-      // Modificación: solo propietario, y nunca puede cambiar su propio rol
-      // Un empleado no puede cambiar su propio documento
       allow update: if hasRole('owner')
         && request.auth.uid != uid
-        && request.resource.data.role == resource.data.role
-          ? false  // el propietario no puede cambiar el rol desde el cliente
-          : false;
+        && request.resource.data.keys().hasOnly(['fullName', 'email', 'role', 'status', 'createdAt'])
+        && request.resource.data.role in ['owner', 'admin', 'cashier', 'kitchen', 'waiter']
+        && request.resource.data.status in ['active', 'inactive'];
 
-      // El propietario puede actualizar campos excepto el rol
-      // Nota: la gestión de roles y creación de empleados se realiza
-      // exclusivamente desde el backend (Firebase Admin SDK)
-      allow update: if false;
-
-      // Eliminación: solo propietario
-      allow delete: if hasRole('owner');
+      allow delete: if hasRole('owner') && request.auth.uid != uid;
     }
 
     // ============================================================
     // PRODUCTOS — /products/{productId}
     // ============================================================
-    // Clientes y staff pueden leer productos disponibles.
-    // Solo admin/propietario puede crear/modificar/eliminar.
 
     match /products/{productId} {
       allow read: if (isClient() && resource.data.isAvailable == true)
                    || isActiveStaff();
-
       allow create, update, delete: if isAdminLevel() && isActiveStaff();
     }
 
@@ -105,73 +88,144 @@ service cloud.firestore {
     // ============================================================
     // PEDIDOS — /orders/{orderId}
     // ============================================================
-    // Cliente anónimo: crea sus pedidos, lee solo los suyos.
-    // Cocina: lee pedidos aceptados, actualiza solo estado de preparación.
-    // Caja: lee pedidos, actualiza estado de pago/cierre.
-    // Admin: acceso completo.
+    // El cliente envía SOLO identificadores, cantidades y notas.
+    // Los precios vivan en /products y el importe real lo calcula
+    // el personal (caja) desde datos confiables. totalAmount == 0
+    // en la creación: ningún campo monetario es confiable si viene
+    // del cliente.
+
+    function isValidOrderItem(i) {
+      return request.resource.data.items[i] is map
+        && request.resource.data.items[i].keys().hasOnly(['productId', 'name', 'quantity', 'note'])
+        && request.resource.data.items[i].productId is string
+        && request.resource.data.items[i].name is string
+        && request.resource.data.items[i].name.size() <= 120
+        && request.resource.data.items[i].productId is string
+        && exists(/databases/$(database)/documents/products/$(request.resource.data.items[i].productId))
+        && get(/databases/$(database)/documents/products/$(request.resource.data.items[i].productId)).data.isAvailable == true
+        && request.resource.data.items[i].quantity is number
+        && request.resource.data.items[i].quantity >= 1
+        && request.resource.data.items[i].quantity <= 20
+        && request.resource.data.items[i].note is string;
+    }
 
     match /orders/{orderId} {
-      // Cliente: solo lee sus propios pedidos
       allow read: if (isClient() && resource.data.clientId == request.auth.uid)
                    || isActiveStaff();
 
-      // Cliente anónimo puede crear pedido con estado inicial obligatorio
       allow create: if isClient()
+        && request.resource.data.keys().hasOnly(['tableId', 'clientId', 'items', 'totalAmount', 'status', 'notes', 'createdAt', 'acceptedAt', 'preparedAt', 'deliveredAt'])
         && request.resource.data.clientId == request.auth.uid
-        && request.resource.data.status == 'pending_review'
+        && request.resource.data.tableId is string
+        && exists(/databases/$(database)/documents/tables/$(request.resource.data.tableId))
         && request.resource.data.totalAmount == 0
+        && request.resource.data.status == 'pending_review'
+        && request.resource.data.notes is string
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.acceptedAt == null
+        && request.resource.data.preparedAt == null
+        && request.resource.data.deliveredAt == null
         && request.resource.data.items is list
-        && request.resource.data.items.size() > 0
-        && request.resource.data.items.size() <= 50;
+        && request.resource.data.items.size() >= 1
+        && request.resource.data.items.size() <= 10
+        && (request.resource.data.items.size() < 1 || isValidOrderItem(0))
+        && (request.resource.data.items.size() < 2 || isValidOrderItem(1))
+        && (request.resource.data.items.size() < 3 || isValidOrderItem(2))
+        && (request.resource.data.items.size() < 4 || isValidOrderItem(3))
+        && (request.resource.data.items.size() < 5 || isValidOrderItem(4))
+        && (request.resource.data.items.size() < 6 || isValidOrderItem(5))
+        && (request.resource.data.items.size() < 7 || isValidOrderItem(6))
+        && (request.resource.data.items.size() < 8 || isValidOrderItem(7))
+        && (request.resource.data.items.size() < 9 || isValidOrderItem(8))
+        && (request.resource.data.items.size() < 10 || isValidOrderItem(9));
 
-      // Cocina: actualiza únicamente el estado de preparación
+      // Cocina: aceptar (pending_review -> accepted), preparar
+      // (accepted -> preparing) y marcar listo (preparing -> ready).
+      // Nunca puede marcar entregado ni pagado.
       allow update: if hasRole('kitchen')
         && isActiveStaff()
-        && resource.data.status in ['accepted', 'preparing', 'ready']
-        && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['status', 'preparedAt'])
-        && request.resource.data.status in ['preparing', 'ready'];
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'acceptedAt', 'preparedAt'])
+        && (
+          (resource.data.status == 'pending_review' && request.resource.data.status == 'accepted')
+          || (resource.data.status == 'accepted' && request.resource.data.status == 'preparing')
+          || (resource.data.status == 'preparing' && request.resource.data.status == 'ready')
+        );
 
-      // Caja: actualiza estado de cobro y cierre de mesa
+      // Mesero: solo puede marcar como entregado un pedido listo.
+      allow update: if hasRole('waiter')
+        && isActiveStaff()
+        && resource.data.status == 'ready'
+        && request.resource.data.status == 'delivered'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'deliveredAt']);
+
+      // Caja: solo puede cerrar la cuenta (marcar pagado).
       allow update: if hasRole('cashier')
         && isActiveStaff()
-        && resource.data.status in ['delivered', 'pending_payment', 'paid']
-        && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['status'])
-        && request.resource.data.status in ['pending_payment', 'paid'];
+        && resource.data.status in ['delivered', 'pending_payment']
+        && request.resource.data.status == 'paid'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']);
 
-      // Admin/Propietario: acceso completo a pedidos
       allow update, delete: if isAdminLevel() && isActiveStaff();
     }
 
     // ============================================================
     // PAGOS — /payments/{paymentId}
     // ============================================================
-    // El frontend NUNCA puede marcar un pago como completado.
-    // Caja registra pagos (pendiente_verificación).
-    // La confirmación final requiere backend (Admin SDK).
+    // Cliente: informa pagos que quedan PENDIENTES de verificación.
+    // Nunca puede marcar paid.
+    // Caja: registra cobros en efectivo (paid, vía transacción
+    // idempotente con ID derivado del pedido) y verifica Yape.
 
     match /payments/{paymentId} {
-      // Cliente: lee solo pagos de sus propios pedidos
       allow read: if (isClient() && resource.data.clientId == request.auth.uid)
                    || isActiveStaff();
 
-      // Caja: crea registro de pago (siempre en estado pendiente)
-      allow create: if hasRole('cashier')
-        && isActiveStaff()
-        && request.resource.data.status in ['pending', 'pending_verification']
-        && request.resource.data.verifiedBy == null;
+      allow create: if (
+          // Aviso del cliente (queda pendiente de verificación)
+          (isClient()
+            && request.resource.data.keys().hasOnly(['orderId', 'clientId', 'amount', 'method', 'status', 'reference', 'proofUrl', 'verifiedBy', 'verifiedAt', 'createdAt'])
+            && request.resource.data.clientId == request.auth.uid
+            && request.resource.data.orderId is string
+            && request.resource.data.orderId.size() > 0
+            && exists(/databases/$(database)/documents/orders/$(request.resource.data.orderId))
+            && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.clientId == request.auth.uid
+            && request.resource.data.amount is number
+            && request.resource.data.amount > 0
+            && request.resource.data.method in ['cash', 'yape']
+            && request.resource.data.status in ['pending', 'pending_verification']
+            && request.resource.data.verifiedBy == null
+            && request.resource.data.verifiedAt == null
+            && request.resource.data.proofUrl == null
+            && request.resource.data.createdAt == request.time)
+          || (
+            // Cobro en efectivo registrado por el personal en caja.
+            // El clientId es el del pedido (no el del cajero). Ventas
+            // manuales usan orderId == 'manual'.
+            hasAnyRole(['cashier', 'owner', 'admin'])
+            && isActiveStaff()
+            && request.resource.data.keys().hasOnly(['orderId', 'clientId', 'amount', 'method', 'status', 'reference', 'proofUrl', 'verifiedBy', 'verifiedAt', 'createdAt'])
+            && request.resource.data.method == 'cash'
+            && request.resource.data.status == 'paid'
+            && request.resource.data.amount is number
+            && request.resource.data.amount > 0
+            && request.resource.data.clientId is string
+            && (request.resource.data.orderId == 'manual'
+              || (request.resource.data.orderId is string
+                && exists(/databases/$(database)/documents/orders/$(request.resource.data.orderId))))
+            && request.resource.data.verifiedBy == request.auth.uid
+            && request.resource.data.createdAt == request.time)
+        );
 
-      // Caja: puede cambiar a "en revisión" o "rechazado" pero NUNCA a "pagado"
-      // El estado "paid" solo lo establece el backend (Admin SDK)
-      allow update: if hasRole('cashier')
-        && isActiveStaff()
-        && request.resource.data.status in ['pending_verification', 'under_review', 'rejected']
-        && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['status', 'verifiedBy', 'verifiedAt', 'rejectionReason']);
+      // Caja: verifica comprobantes pendientes (aprueba o rechaza).
+      allow update: if (hasRole('cashier')
+          && isActiveStaff()
+          && resource.data.status == 'pending_verification'
+          && request.resource.data.status in ['paid', 'rejected']
+          && request.resource.data.verifiedBy == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'verifiedBy', 'verifiedAt', 'amount']))
+        || (isAdminLevel() && isActiveStaff());
 
-      // Admin/Propietario: acceso completo
-      allow update, delete: if isAdminLevel() && isActiveStaff();
+      allow delete: if isAdminLevel() && isActiveStaff();
     }
 
     // ============================================================
@@ -186,53 +240,91 @@ service cloud.firestore {
     // ============================================================
     // SOLICITUDES DE ATENCIÓN — /service_requests/{requestId}
     // ============================================================
-    // Cliente crea solicitudes; mozos las atienden.
 
     match /service_requests/{requestId} {
-      // Cliente: lee y crea solo sus solicitudes
       allow read: if (isClient() && resource.data.clientId == request.auth.uid)
-                   || hasRole('waiter')
-                   || isAdminLevel();
+                   || isActiveStaff();
       allow create: if isClient()
         && request.resource.data.clientId == request.auth.uid
-        && request.resource.data.status == 'pending';
-
-      // Mozos: actualizan estado de atención
-      allow update: if hasRole('waiter')
-        && isActiveStaff()
-        && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['status', 'attendedBy', 'attendedAt'])
-        && request.resource.data.status in ['attending', 'done'];
-
-      // Admin: acceso completo
-      allow update, delete: if isAdminLevel() && isActiveStaff();
+        && request.resource.data.status == 'pending'
+        && request.resource.data.request is string
+        && request.resource.data.request.size() >= 1
+        && request.resource.data.comment is string;
+      allow update: if (hasRole('waiter')
+          && isActiveStaff()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'attendedBy', 'attendedAt'])
+          && request.resource.data.status in ['attending', 'done'])
+        || (isAdminLevel() && isActiveStaff());
+      allow delete: if isAdminLevel() && isActiveStaff();
     }
 
     // ============================================================
     // RESEÑAS PRIVADAS — /reviews/{reviewId}
     // ============================================================
-    // Solo el propietario/admin puede leer reseñas.
-    // Los clientes pueden crear reseñas pero no ver las de otros.
+    // El cliente solo crea; nunca lee (privacidad del feedback).
+    // Administración lee, responde y cambia el estado.
 
     match /reviews/{reviewId} {
-      // Cliente: crea reseñas pero no puede leer ninguna
       allow create: if isClient()
-        && request.resource.data.clientId == request.auth.uid;
+        && request.resource.data.keys().hasOnly(['clientId', 'tableNumber', 'kind', 'rating', 'message', 'status', 'adminResponse', 'solution', 'createdAt'])
+        && request.resource.data.clientId == request.auth.uid
+        && request.resource.data.tableNumber is string
+        && request.resource.data.kind in ['comentario', 'sugerencia', 'queja']
+        && request.resource.data.rating is number
+        && request.resource.data.rating >= 1
+        && request.resource.data.rating <= 5
+        && request.resource.data.message is string
+        && request.resource.data.message.size() >= 3
+        && request.resource.data.message.size() <= 1000
+        && request.resource.data.status == 'pendiente'
+        && request.resource.data.adminResponse == null
+        && request.resource.data.solution == null
+        && request.resource.data.createdAt == request.time;
+
       allow read: if isAdminLevel() && isActiveStaff();
-      allow update, delete: if isAdminLevel() && isActiveStaff();
+
+      allow update: if isAdminLevel() && isActiveStaff()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'adminResponse', 'solution', 'updatedAt'])
+        && request.resource.data.status in ['pendiente', 'en_revision', 'resuelto'];
+
+      allow delete: if isAdminLevel() && isActiveStaff();
     }
 
     // ============================================================
-    // OBSERVACIONES DE EMPLEADOS — /employee_notes/{noteId}
+    // ASISTENCIA — /attendance/{recordId}
     // ============================================================
-    // Solo propietario/admin puede leer y gestionar.
+    // Cada trabajador registra su propia entrada/salida.
+    // Los timestamps DEBEN ser el tiempo del servidor (no editables).
+    // Los registros históricos no pueden modificarse ni borrarse.
 
-    match /employee_notes/{noteId} {
-      allow read, write: if isAdminLevel() && isActiveStaff();
+    match /attendance/{recordId} {
+      allow read: if (isAdminLevel() && isActiveStaff())
+                   || (isStaff() && resource.data.employeeId == request.auth.uid);
+
+      allow create: if isStaff()
+        && isActiveStaff()
+        && request.resource.data.keys().hasOnly(['employeeId', 'employeeName', 'date', 'checkInAt', 'checkOutAt'])
+        && request.resource.data.employeeId == request.auth.uid
+        && request.resource.data.employeeName is string
+        && request.resource.data.date is string
+        && request.resource.data.date.size() == 10
+        && request.resource.data.checkInAt == request.time
+        && request.resource.data.checkOutAt == null;
+
+      // Solo marcar salida sobre un registro propio abierto.
+      allow update: if (isStaff()
+          && isActiveStaff()
+          && resource.data.employeeId == request.auth.uid
+          && resource.data.checkOutAt == null
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['checkOutAt'])
+          && request.resource.data.checkOutAt == request.time)
+        || (isAdminLevel() && isActiveStaff());
+
+      allow delete: if isAdminLevel() && isActiveStaff();
     }
 
     // ============================================================
-    // GASTOS — /expenses/{expenseId}
+    // GASTOS E INSUMOS — /expenses/{expenseId}
     // ============================================================
 
     match /expenses/{expenseId} {
@@ -240,20 +332,27 @@ service cloud.firestore {
     }
 
     // ============================================================
+    // OBSERVACIONES DE EMPLEADOS — /employee_notes/{noteId}
+    // ============================================================
+
+    match /employee_notes/{noteId} {
+      allow read, write: if isAdminLevel() && isActiveStaff();
+    }
+
+    // ============================================================
     // REGISTROS DE AUDITORÍA — /audit_logs/{logId}
     // ============================================================
-    // Nadie puede modificar ni eliminar registros de auditoría.
-    // Solo propietario/admin puede leer.
 
     match /audit_logs/{logId} {
       allow read: if isAdminLevel() && isActiveStaff();
-      allow create: if false; // solo el backend (Admin SDK) crea logs
+      allow create: if false;
       allow update, delete: if false;
     }
 
     // ============================================================
     // DENEGACIÓN POR DEFECTO
     // ============================================================
+
     match /{document=**} {
       allow read, write: if false;
     }

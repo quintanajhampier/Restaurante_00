@@ -148,6 +148,47 @@ export interface TableInfo {
   createdAt: number
 }
 
+export type ExpenseCategory = 'ingredientes' | 'bebidas' | 'insumos' | 'servicios' | 'otros'
+
+export interface Expense {
+  id: string
+  date: string
+  description: string
+  supplier: string
+  ingredient: string
+  quantity: string
+  unitCost: number
+  total: number
+  category: ExpenseCategory
+  createdAt: number
+}
+
+export type ReviewKind = 'comentario' | 'sugerencia' | 'queja'
+export type ReviewStatus = 'pendiente' | 'en_revision' | 'resuelto'
+
+export interface Review {
+  id: string
+  clientId: string
+  tableNumber: string
+  kind: ReviewKind
+  rating: number
+  message: string
+  status: ReviewStatus
+  adminResponse: string | null
+  solution: string | null
+  createdAt: number
+  updatedAt?: number | null
+}
+
+export interface AttendanceRecord {
+  id: string
+  employeeId: string
+  employeeName: string
+  date: string
+  checkInAt: number
+  checkOutAt: number | null
+}
+
 export interface ServiceRequest {
   id: string
   tableId: string
