@@ -17,6 +17,7 @@ import {
   subscribeExpenses, createExpense, deleteExpense,
   subscribeReviews, createReview, updateReview,
   subscribeEmployees, subscribeAttendance, checkIn, checkOut,
+  updateEmployeeStatus, createEmployeeRecord,
 } from './lib/firestore'
 
 const adminNav = [
@@ -41,7 +42,7 @@ const ORDER_STATUS_INFO: Record<Order['status'], [string, string]> = {
   cancelled: ['Cancelado', 'red'],
 }
 
-function ErrorBanner({ message, onClose }: { message: string; onClose?: () => void }) {
+function ErrorBanner({ message, onClose }: { message: string | null | undefined; onClose?: () => void }) {
   if (!message) return null
   return <div className="login-error" style={{ margin: '0 0 14px', display: 'flex', alignItems: 'center', gap: 10 }}>
     <span style={{ flex: 1 }}>{message}</span>
@@ -92,11 +93,14 @@ function AdminDashboard() {
   const [products, setProducts] = useState<MenuItem[]>([])
   const [loading, setLoading] = useState(true)
   const [listenerError, setListenerError] = useState<string | null>(null)
-  const loaded = { done: 0 }
 
   useEffect(() => {
+    // Cada lista marca su carga (o su error) para no bloquear la vista
+    // si una fuente de datos falla.
+    let done = 0
+    const step = () => { done++; if (done >= 9) setLoading(false) }
     const track = <T,>(fn: (cb: (v: T) => void, err?: (m: string) => void) => () => void, setter: (v: T) => void) => {
-      return fn((v) => { setter(v); loaded.done++; if (loaded.done >= 9) setLoading(false) }, setListenerError)
+      return fn((v) => { setter(v); step() }, (m) => { setListenerError((prev) => prev ?? m); step() })
     }
     const unsubs = [
       track(subscribeOrders, setOrders),
@@ -154,17 +158,19 @@ function AdminDashboard() {
     return [`#${o.id.slice(-4)}`, `Mesa ${table?.number ?? '?'}`, ORDER_STATUS_INFO[o.status][0], ORDER_STATUS_INFO[o.status][1], `${mins} min`]
   })
 
+  const priceMap = useMemo(() => new Map(products.map((p) => [p.id, p.price])), [products])
   const topProducts = useMemo(() => {
     const sales = new Map<string, { name: string; units: number; total: number }>()
     for (const o of orders.filter((o) => ['delivered', 'paid'].includes(o.status))) {
       for (const item of o.items) {
         const entry = sales.get(item.productId) ?? { name: item.name, units: 0, total: 0 }
         entry.units += item.quantity
+        entry.total += (priceMap.get(item.productId) ?? 0) * item.quantity
         sales.set(item.productId, entry)
       }
     }
     return [...sales.values()].sort((a, b) => b.units - a.units).slice(0, 3)
-  }, [orders])
+  }, [orders, priceMap])
 
   // Métodos de pago calculados desde datos reales, con soporte
   // para cualquier método (no solo efectivo/Yape).
@@ -572,12 +578,10 @@ function EmployeesView() {
   const todayRecords = attendance.filter((a) => a.date === today)
 
   const toggleStatus = async (emp: Employee) => {
-    // Nota: cambiar rol/estado requiere crear un documento desde la
-    // cuenta del propietario; las reglas lo permiten solo al owner.
+    // Cambiar el estado requiere permisos de propietario (las reglas
+    // de Firestore lo validan también en el servidor).
     try {
-      const { db } = await import('./lib/firebase')
-      const { updateDoc, doc } = await import('firebase/firestore')
-      await updateDoc(doc(db, 'employees', emp.uid), { status: emp.status === 'active' ? 'inactive' : 'active' })
+      await updateEmployeeStatus(emp.uid, emp.status === 'active' ? 'inactive' : 'active')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo actualizar el empleado.')
     }
@@ -591,7 +595,7 @@ function EmployeesView() {
       </div>
       <button className="primary" onClick={() => setShowForm(true)}><Icon name="plus"/> Nuevo trabajador</button>
     </div>
-    <ErrorBanner message={error} onClose={() => setError(null)} />
+    <ErrorBanner message={error ?? null} onClose={() => setError(null)} />
     {loading ? <div className="loading-state"><div className="login-spinner"/><p>Cargando equipo…</p></div> :
     <>
     <div className="table-card">
@@ -646,17 +650,7 @@ function EmployeeForm({ onClose }: { onClose: () => void }) {
     if (!fullName.trim() || !email.trim()) { setError('El nombre y el correo son obligatorios.'); return }
     setSaving(true)
     try {
-      const { db } = await import('./lib/firebase')
-      const { collection, addDoc, serverTimestamp } = await import('firebase/firestore')
-      // La cuenta de acceso se crea cuando la persona inicia sesión
-      // por primera vez; el documento define su rol y estado.
-      await addDoc(collection(db, 'employees_pending'), {
-        fullName: fullName.trim(),
-        email: email.trim().toLowerCase(),
-        role,
-        status: 'active',
-        createdAt: serverTimestamp(),
-      })
+      await createEmployeeRecord(fullName.trim(), email.trim().toLowerCase(), role)
       onClose()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error al registrar al trabajador.')
@@ -696,14 +690,17 @@ function ReportsView() {
   const [payments, setPayments] = useState<Payment[]>([])
   const [orders, setOrders] = useState<Order[]>([])
   const [expenses, setExpenses] = useState<Expense[]>([])
+  const [products, setProducts] = useState<MenuItem[]>([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
   const [range, setRange] = useState<'day' | 'week' | 'month'>('day')
 
   useEffect(() => {
-    const unsubP = subscribePayments((items) => { setPayments(items); setLoading(false) })
-    const unsubO = subscribeOrders(setOrders)
-    const unsubE = subscribeExpenses(setExpenses)
-    return () => { unsubP(); unsubO(); unsubE() }
+    const unsubP = subscribePayments((items) => { setPayments(items); setLoading(false) }, setError)
+    const unsubO = subscribeOrders(setOrders, setError)
+    const unsubE = subscribeExpenses(setExpenses, setError)
+    const unsubPr = subscribeProducts(setProducts, setError)
+    return () => { unsubP(); unsubO(); unsubE(); unsubPr() }
   }, [])
 
   const from = range === 'day' ? startOfToday() : range === 'week' ? startOfWeek() : startOfMonth()
@@ -715,16 +712,18 @@ function ReportsView() {
   const netProfit = sales - expensesInRange
 
   const topProducts = useMemo(() => {
+    const priceMap = new Map(products.map((p) => [p.id, p.price]))
     const sales = new Map<string, { name: string; units: number; total: number }>()
     for (const o of orders.filter((o) => o.createdAt >= from && ['delivered', 'paid'].includes(o.status))) {
       for (const item of o.items) {
         const entry = sales.get(item.productId) ?? { name: item.name, units: 0, total: 0 }
         entry.units += item.quantity
+        entry.total += (priceMap.get(item.productId) ?? 0) * item.quantity
         sales.set(item.productId, entry)
       }
     }
     return [...sales.values()].sort((a, b) => b.total - a.total).slice(0, 5)
-  }, [orders, from])
+  }, [orders, products, from])
 
   return <div className="module-view">
     <div className="module-toolbar">
@@ -743,6 +742,7 @@ function ReportsView() {
       <div><span>GASTOS DEL PERÍODO</span><strong>{fmtMoney(expensesInRange)}</strong></div>
       <div><span>UTILIDAD NETA</span><strong style={{ color: netProfit >= 0 ? '#5f8b53' : '#b44f35' }}>{fmtMoney(netProfit)}</strong></div>
     </div>
+    <ErrorBanner message={error} onClose={() => setError(null)} />
     <div className="panel" style={{ padding: 19 }}>
       <div className="panel-head"><div><p className="eyebrow">DETALLE</p><h2>Productos más vendidos</h2></div></div>
       {topProducts.length === 0 ? <div className="empty-state"><p>Sin ventas en este período.</p></div> :
@@ -895,7 +895,7 @@ function KitchenApp({ role }: { role: Role }) {
         { title: 'Por aceptar', items: pendingOrders, color: 'new', action: 'Aceptar pedido', next: 'accepted' as const },
         { title: 'Aceptados', items: newOrders, color: 'new', action: 'Comenzar a preparar', next: 'preparing' as const },
         { title: 'En preparación', items: prepOrders, color: 'prep', action: 'Marcar como listo', next: 'ready' as const },
-        { title: 'Listos para entregar', items: readyOrders, color: 'ready', action: 'Entregado al mesero', next: 'delivered' as const },
+        { title: 'Listos para entregar', items: readyOrders, color: 'ready', action: null, next: null },
       ].map((col) => <section className={`kanban-col ${col.color}`} key={col.title}>
         <div className="kanban-head"><div><i /><h2>{col.title}</h2><b>{col.items.length}</b></div></div>
         <div className="order-stack">
@@ -907,7 +907,9 @@ function KitchenApp({ role }: { role: Role }) {
             <div className="order-time"><Icon name="clock" size={15} /><span>{new Date(o.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</span></div>
             <ul>{o.items.map((item, i) => <li key={i}><b>{item.quantity}×</b><span>{item.name}{item.note ? ` — ${item.note}` : ''}</span></li>)}</ul>
             {o.notes && <div className="order-note"><strong>NOTA</strong><span>{o.notes}</span></div>}
-            <button className="order-action" onClick={() => handleStatus(o.id, col.next)}>{col.action}<Icon name="arrow" /></button>
+            {col.action && col.next
+              ? <button className="order-action" onClick={() => handleStatus(o.id, col.next)}>{col.action}<Icon name="arrow" /></button>
+              : <div className="order-note"><strong>EN MESA</strong><span>Esperando que el mesero lo entregue</span></div>}
           </article>
           })}
         </div>
@@ -920,6 +922,7 @@ function CashierApp({ role }: { role: Role }) {
   const [orders, setOrders] = useState<Order[]>([])
   const [tables, setTables] = useState<TableInfo[]>([])
   const [payments, setPayments] = useState<Payment[]>([])
+  const [products, setProducts] = useState<MenuItem[]>([])
   const [loading, setLoading] = useState(true)
   const [actingId, setActingId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -929,12 +932,14 @@ function CashierApp({ role }: { role: Role }) {
     const unsubO = subscribeOrders((items) => { setOrders(items); setLoading(false) }, setListenerError)
     const unsubT = subscribeTables(setTables, setListenerError)
     const unsubP = subscribePayments(setPayments, setListenerError)
-    return () => { unsubO(); unsubT(); unsubP() }
+    const unsubPr = subscribeProducts(setProducts, setListenerError)
+    return () => { unsubO(); unsubT(); unsubP(); unsubPr() }
   }, [])
 
-  const orderTotal = (o: Order) => o.items.reduce((s, i) => s + i.price * i.quantity, 0)
-  // Nota: los pedidos del cliente llegan con precio 0 (el cliente no
-  // envía precios). El importe real se calcula desde /products al cobrar.
+  // Los pedidos del cliente llegan sin precios (el cliente no envía
+  // precios). El importe real se calcula desde /products.
+  const priceMap = useMemo(() => new Map(products.map((p) => [p.id, p.price])), [products])
+  const orderTotal = (o: Order) => o.items.reduce((s, i) => s + (priceMap.get(i.productId) ?? 0) * i.quantity, 0)
   const dueOrders = orders.filter((o) => ['delivered', 'pending_payment'].includes(o.status) && !payments.some((p) => p.orderId === o.id && p.status === 'paid'))
   const today = startOfToday()
   const todayPaid = payments.filter((p) => p.status === 'paid' && p.createdAt >= today)
@@ -978,7 +983,7 @@ function CashierApp({ role }: { role: Role }) {
       dueOrders.length === 0 ? <div className="empty-requests"><div><Icon name="check" /></div><h3>Todas las cuentas están al día</h3><p>Los pedidos pendientes de pago aparecerán aquí en tiempo real.</p></div> :
       dueOrders.map((o) => {
         const table = tables.find((t) => t.id === o.tableId)
-        const total = o.items.some((i) => i.price > 0) ? orderTotal(o) : 0
+        const total = orderTotal(o)
         return <div className="account-row" key={o.id}>
           <div className="account-icon due"><Icon name="wallet" size={18} /></div>
           <div><strong>Mesa {table?.number ?? '?'}</strong><span>#{o.id.slice(-4)} · {o.items.reduce((s, i) => s + i.quantity, 0)} productos</span></div>
@@ -1108,7 +1113,10 @@ function WaiterApp({ role }: { role: Role }) {
   </div>
 }
 
-function PayTab({ orders, tables }: { orders: Order[]; tables: TableInfo[] }) {
+function PayTab({ orders, tables, products }: { orders: Order[]; tables: TableInfo[]; products: MenuItem[] }) {
+  // El total se calcula desde los precios reales de la carta.
+  const priceMap = useMemo(() => new Map(products.map((p) => [p.id, p.price])), [products])
+  const orderTotal = (o: Order) => o.items.reduce((s, i) => s + (priceMap.get(i.productId) ?? 0) * i.quantity, 0)
   const [paying, setPaying] = useState<Order | null>(null)
   const [method, setMethod] = useState<Payment['method'] | null>(null)
   const [reference, setReference] = useState('')
@@ -1116,7 +1124,7 @@ function PayTab({ orders, tables }: { orders: Order[]; tables: TableInfo[] }) {
   const [error, setError] = useState<string | null>(null)
 
   const dueOrders = orders.filter((o) => ['delivered', 'pending_payment'].includes(o.status) && !['paid'].includes(o.status))
-  const balance = dueOrders.reduce((s, o) => s + o.totalAmount, 0)
+  const balance = dueOrders.reduce((s, o) => s + orderTotal(o), 0)
   const fmt = (n: number) => `S/ ${n.toFixed(2)}`
 
   const handleSubmit = async () => {
@@ -1124,7 +1132,7 @@ function PayTab({ orders, tables }: { orders: Order[]; tables: TableInfo[] }) {
     setSending(true)
     setError(null)
     try {
-      await createPayment(paying.id, paying.totalAmount, method, reference.trim())
+      await createPayment(paying.id, orderTotal(paying), method, reference.trim())
       setPaying(null)
       setMethod(null)
       setReference('')
@@ -1144,7 +1152,7 @@ function PayTab({ orders, tables }: { orders: Order[]; tables: TableInfo[] }) {
         const table = tables.find((t) => t.id === o.tableId)
         return <div className="client-order-card" key={o.id} style={{ marginBottom: 10 }}>
           <div><span>PEDIDO #{o.id.slice(-4)}</span><b>Mesa {table?.number ?? '?'}</b></div>
-          <div className="order-total"><span>{o.items.reduce((s, i) => s + i.quantity, 0)} productos</span><strong>{fmt(o.totalAmount)}</strong></div>
+          <div className="order-total"><span>{o.items.reduce((s, i) => s + i.quantity, 0)} productos</span><strong>{fmt(orderTotal(o))}</strong></div>
           <button className="client-submit" style={{ marginTop: 10 }} onClick={() => { setPaying(o); setMethod(null); setReference('') }}>Pagar este pedido <Icon name="arrow" /></button>
         </div>
       })}
@@ -1153,14 +1161,14 @@ function PayTab({ orders, tables }: { orders: Order[]; tables: TableInfo[] }) {
       <div className="attention-modal" onClick={(e) => e.stopPropagation()}>
         {!method ? <>
           <div className="attention-heading"><div className="attention-icon"><Icon name="wallet" /></div><div><span>PEDIDO #{paying.id.slice(-4)}</span><h2>¿Cómo pagas?</h2></div><button onClick={() => setPaying(null)}>×</button></div>
-          <p className="attention-intro">Total a pagar: <strong>{fmt(paying.totalAmount)}</strong></p>
+          <p className="attention-intro">Total a pagar: <strong>{fmt(orderTotal(paying))}</strong></p>
           <button className="client-pay" onClick={() => setMethod('cash')}><Icon name="cash" /><div><strong>Efectivo</strong><span>Paga directamente en caja</span></div><Icon name="arrow" /></button>
           <button className="client-pay" onClick={() => setMethod('yape')}><b className="yape-dot">Y</b><div><strong>Yape</strong><span>Envía tu comprobante para verificar</span></div><Icon name="arrow" /></button>
         </> : <>
           <div className="attention-heading"><div className="attention-icon"><Icon name="check" /></div><div><span>CONFIRMAR PAGO</span><h2>{method === 'cash' ? 'Pago en efectivo' : 'Pago con Yape'}</h2></div><button onClick={() => setMethod(null)}>×</button></div>
           <p className="attention-intro">{method === 'cash' ? 'Confirma y acércate a caja para completar el pago. El cajero lo registrará al recibir tu dinero.' : 'Realiza el pago en la app de Yape y escribe el número de operación. Caja lo verificará en minutos.'}</p>
           {method === 'yape' && <label className="form-label">Número de operación Yape<input className="attention-input" value={reference} onChange={(e) => setReference(e.target.value)} placeholder="Ej. 123456789" /></label>}
-          <button className="attention-submit" disabled={sending || (method === 'yape' && !reference.trim())} onClick={handleSubmit}>
+          <button className="attention-submit" disabled={sending || orderTotal(paying) <= 0 || (method === 'yape' && !reference.trim())} onClick={handleSubmit}>
             {sending ? 'Enviando…' : method === 'cash' ? 'Avisar a caja que pagaré en efectivo' : 'Enviar comprobante'}
           </button>
           {error && <div className="login-error" style={{ marginTop: 10 }}>{error}</div>}
@@ -1239,6 +1247,9 @@ function ClientApp({ role }: { role: Role }) {
 
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0)
   const cartTotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0)
+  // Los pedidos guardados no traen precios: se calculan desde la carta.
+  const savedPriceMap = useMemo(() => new Map(products.map((p) => [p.id, p.price])), [products])
+  const orderTotal = (o: Order) => o.items.reduce((s, i) => s + (savedPriceMap.get(i.productId) ?? 0) * i.quantity, 0)
 
   const addToCart = (product: MenuItem, note = '') => {
     setCart((prev) => {
@@ -1354,14 +1365,14 @@ function ClientApp({ role }: { role: Role }) {
       {orders.length === 0 ? <div className="empty-requests"><div><Icon name="bag" /></div><h3>Aún no tienes pedidos</h3><p>Cuando envíes un pedido, podrás seguir su estado aquí.</p></div> :
       orders.map((o) => <div className="client-order-card" key={o.id} style={{ marginBottom: 10 }}><div><span>PEDIDO #{o.id.slice(-4)}</span><b>{ORDER_STATUS_INFO[o.status][0]}</b></div>
         <ul style={{ listStyle: 'none', padding: 0, margin: '12px 0' }}>{o.items.map((item, i) => <li key={i} style={{ fontSize: 11, padding: '4px 0' }}><b>{item.quantity}×</b> {item.name}</li>)}</ul>
-        <div className="order-total"><span>{o.items.reduce((s, i) => s + i.quantity, 0)} productos</span><strong>S/ {o.totalAmount > 0 ? o.totalAmount.toFixed(2) : 'Por calcular'}</strong></div>
+        <div className="order-total"><span>{o.items.reduce((s, i) => s + i.quantity, 0)} productos</span><strong>S/ {orderTotal(o).toFixed(2)}</strong></div>
       </div>)}
       {myRequests.filter((r) => r.status !== 'done').length > 0 && <>
         <h3 style={{ fontSize: 12, margin: '20px 0 8px' }}>Tus solicitudes de atención</h3>
         {myRequests.filter((r) => r.status !== 'done').map((r) => <div key={r.id} className="payment-history"><p><span><strong>{r.request}</strong><small>{r.status === 'pending' ? 'Pendiente de atención' : 'El mozo va en camino'}</small></span><Icon name={r.status === 'pending' ? 'clock' : 'check'} size={14} /></p></div>)}
       </>}
     </div>}
-    {tab === 'pay' && <PayTab orders={orders} tables={tables} />}
+    {tab === 'pay' && <PayTab orders={orders} tables={tables} products={products} />}
     {tab === 'review' && <div className="client-page"><p className="eyebrow">SOLO PARA NOSOTROS</p><h1>Cuéntanos tu experiencia</h1><p className="page-intro">Tu opinión es privada y solo será leída por la administración de Casa Misti.</p>
       {reviewSent ? <div className="attention-success"><div className="confirm-icon"><Icon name="check" /></div><span>RESEÑA ENVIADA</span><h2>Gracias por contarnos</h2><p>La administración leerá tu mensaje y, si requiere respuesta, la registrará internamente.</p><button onClick={() => { setReviewSent(false); setTab('menu') }}>Volver al menú</button></div> :
       <>
