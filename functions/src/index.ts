@@ -85,7 +85,7 @@ async function priceOrderSnapshot(
 
     let name = typeof item.name === 'string' ? item.name : ''
     let priceValue: unknown = item.price
-    if (typeof priceValue !== 'number' || !Number.isFinite(priceValue) || priceValue < 0) {
+    if (typeof priceValue !== 'number' || !Number.isFinite(priceValue) || priceValue <= 0) {
       const productSnap = await tx.get(db.collection('products').doc(productId))
       const product = productSnap.data()
       if (!productSnap.exists || typeof product?.price !== 'number') {
@@ -335,6 +335,7 @@ export const registerCashPayment = onCall({ region: REGION }, async (request) =>
       status: 'paid',
       items: pricedOrder.items,
       totalAmount: amount,
+      pendingPaymentId: paymentId,
       paidAt: FieldValue.serverTimestamp(),
       paymentRequestStatus: 'paid',
       updatedAt: FieldValue.serverTimestamp(),
