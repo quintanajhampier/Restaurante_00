@@ -1,6 +1,6 @@
 import { initializeApp } from 'firebase-admin/app'
 import { FieldValue, getFirestore } from 'firebase-admin/firestore'
-import { HttpsError, onCall } from 'firebase-functions/v2/https'
+import { HttpsError, onCall, type CallableRequest } from 'firebase-functions/v2/https'
 
 initializeApp()
 
@@ -12,7 +12,7 @@ const MAX_ITEM_QUANTITY = 20
 type StaffRole = 'owner' | 'admin' | 'cashier' | 'kitchen' | 'waiter'
 type PaymentMethod = 'cash' | 'yape'
 
-function requireUid(request: Parameters<Parameters<typeof onCall>[1]>[0]): string {
+function requireUid(request: CallableRequest<unknown>): string {
   const uid = request.auth?.uid
   if (!uid) throw new HttpsError('unauthenticated', 'Debes iniciar sesión.')
   return uid
