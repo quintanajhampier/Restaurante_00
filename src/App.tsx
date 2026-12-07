@@ -508,6 +508,7 @@ function ExpenseForm({ onClose }: { onClose: () => void }) {
   const [category, setCategory] = useState<ExpenseCategory>('ingredientes')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [invitationLink, setInvitationLink] = useState<string | null>(null)
 
   const handleSave = async () => {
     setError(null)
@@ -593,7 +594,7 @@ function EmployeesView() {
         <span><i className="free"/>{employees.filter((e) => e.status === 'active').length} activos</span>
         <span><i className="busy"/>{todayRecords.filter((r) => !r.checkOutAt).length} trabajando ahora</span>
       </div>
-      <button className="primary" onClick={() => setShowForm(true)}><Icon name="plus"/> Nuevo trabajador</button>
+      {user?.role === 'owner' && <button className="primary" onClick={() => setShowForm(true)}><Icon name="plus"/> Nuevo trabajador</button>}
     </div>
     <ErrorBanner message={error ?? null} onClose={() => setError(null)} />
     {loading ? <div className="loading-state"><div className="login-spinner"/><p>Cargando equipo…</p></div> :
@@ -650,8 +651,8 @@ function EmployeeForm({ onClose }: { onClose: () => void }) {
     if (!fullName.trim() || !email.trim()) { setError('El nombre y el correo son obligatorios.'); return }
     setSaving(true)
     try {
-      await createEmployeeRecord(fullName.trim(), email.trim().toLowerCase(), role)
-      onClose()
+      const invitation = await createEmployeeRecord(fullName.trim(), email.trim().toLowerCase(), role)
+      setInvitationLink(invitation.passwordResetLink)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error al registrar al trabajador.')
     } finally {
@@ -673,14 +674,20 @@ function EmployeeForm({ onClose }: { onClose: () => void }) {
             <option value="admin">Administrador</option>
           </select>
         </label>
-        <div className="login-error" style={{ background: '#f3ebd7', borderColor: '#e4d5ae', color: '#8a6a25' }}>
-          El trabajador deberá iniciar sesión con este correo. Si aún no tiene cuenta de Firebase Auth, créala desde la consola; el rol quedará vinculado automáticamente.
-        </div>
+        {invitationLink ? <div className="login-error" style={{ background: '#eef5e9', borderColor: '#c9ddbd', color: '#42683c' }}>
+          <strong style={{ display: 'block', marginBottom: 6 }}>Trabajador registrado correctamente.</strong>
+          Envía este enlace al trabajador para que establezca su contraseña e inicie sesión:
+          <input readOnly value={invitationLink} onFocus={(e) => e.currentTarget.select()} style={{ width: '100%', marginTop: 10, padding: 9, fontSize: 11 }} />
+        </div> : <div className="login-error" style={{ background: '#f3ebd7', borderColor: '#e4d5ae', color: '#8a6a25' }}>
+          El servidor creará la cuenta de acceso y generará un enlace para que el trabajador establezca su propia contraseña. Esta acción está disponible solo para el propietario.
+        </div>}
         {error && <div className="login-error">{error}</div>}
       </div>
       <div className="form-modal-foot">
-        <button className="secondary" onClick={onClose}>Cancelar</button>
-        <button className="primary" onClick={handleSave} disabled={saving}>{saving ? 'Guardando…' : 'Registrar trabajador'}</button>
+        <button className="secondary" onClick={onClose}>{invitationLink ? 'Cerrar' : 'Cancelar'}</button>
+        {invitationLink
+          ? <button className="primary" onClick={() => { void navigator.clipboard.writeText(invitationLink) }}>Copiar enlace de acceso</button>
+          : <button className="primary" onClick={handleSave} disabled={saving}>{saving ? 'Registrando…' : 'Registrar trabajador'}</button>}
       </div>
     </div>
   </div>
@@ -1465,7 +1472,6 @@ export default function App() {
     if (panel === 'kitchen') return <KitchenApp role={role} />
     if (panel === 'cashier') return <CashierApp role={role} />
     if (panel === 'waiter') return <WaiterApp role={role} />
-    if (panel === 'client') return <ClientApp role={role} />
     return <AdminApp role={role} />
   }
 
