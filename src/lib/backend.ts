@@ -82,3 +82,10 @@ export function checkInOnServer(): Promise<{ date: string }> {
 export function checkOutOnServer(): Promise<{ date: string }> {
   return call('checkOut', {})
 }
+
+export function updateOrderStatusOnServer(
+  orderId: string,
+  status: 'accepted' | 'preparing' | 'ready' | 'delivered',
+): Promise<{ orderId: string; status: string }> {
+  return call('updateOrderStatus', { orderId, status })
+}
