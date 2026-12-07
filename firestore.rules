@@ -150,7 +150,7 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys()
           .hasOnly(['status', 'deliveredAt']);
 
-      allow update, delete: if isAdminLevel();
+      allow delete: if isAdminLevel();
     }
 
     // Solo el backend puede crear, modificar o eliminar pagos.
