@@ -11,6 +11,32 @@ const REGION = 'southamerica-east1'
 const MAX_ORDER_LINES = 10
 const MAX_ITEM_QUANTITY = 20
 
+const ACTIVE_ORDER_STATUSES = ['pending_review', 'accepted', 'preparing', 'ready', 'delivered', 'pending_payment'] as const
+
+async function tableStatusAfterOrderChange(
+  tx: Transaction,
+  tableId: string,
+  changedOrderId: string,
+  nextStatus?: string,
+): Promise<'free' | 'busy' | 'prep' | 'ready' | 'due'> {
+  const activeQuery = db.collection('orders')
+    .where('tableId', '==', tableId)
+    .where('status', 'in', [...ACTIVE_ORDER_STATUSES])
+  const activeSnapshot = await tx.get(activeQuery)
+  const statuses = activeSnapshot.docs
+    .filter((document) => document.id !== changedOrderId)
+    .map((document) => String(document.data().status))
+  if (nextStatus && ACTIVE_ORDER_STATUSES.includes(nextStatus as typeof ACTIVE_ORDER_STATUSES[number])) {
+    statuses.push(nextStatus)
+  }
+
+  if (statuses.some((status) => status === 'delivered' || status === 'pending_payment')) return 'due'
+  if (statuses.includes('ready')) return 'ready'
+  if (statuses.includes('preparing')) return 'prep'
+  if (statuses.some((status) => status === 'accepted' || status === 'pending_review')) return 'busy'
+  return 'free'
+}
+
 type StaffRole = 'owner' | 'admin' | 'cashier' | 'kitchen' | 'waiter'
 type PaymentMethod = 'cash' | 'yape'
 
@@ -341,12 +367,6 @@ export const updateOrderStatus = onCall({ region: REGION }, async (request) => {
     ready: 'preparing',
     delivered: 'ready',
   }
-  const tableStatuses: Record<string, string> = {
-    accepted: 'busy',
-    preparing: 'prep',
-    ready: 'ready',
-    delivered: 'due',
-  }
 
   let tableId = ''
   await db.runTransaction(async (tx) => {
@@ -359,6 +379,7 @@ export const updateOrderStatus = onCall({ region: REGION }, async (request) => {
     tableId = typeof order.tableId === 'string' ? order.tableId : ''
     const tableRef = tableId ? db.collection('tables').doc(tableId) : null
     const tableSnap = tableRef ? await tx.get(tableRef) : null
+    const nextTableStatus = tableId ? await tableStatusAfterOrderChange(tx, tableId, orderId, nextStatus) : 'free'
     if (!tableSnap?.exists) throw new HttpsError('failed-precondition', 'La mesa asociada al pedido no existe.')
 
     const orderUpdate: Record<string, unknown> = {
@@ -370,7 +391,7 @@ export const updateOrderStatus = onCall({ region: REGION }, async (request) => {
     if (nextStatus === 'delivered') orderUpdate.deliveredAt = FieldValue.serverTimestamp()
 
     tx.update(orderRef, orderUpdate)
-    tx.update(tableRef!, { status: tableStatuses[nextStatus] })
+    tx.update(tableRef!, { status: nextTableStatus })
   })
 
   await writeAudit(uid, 'order.status.changed', 'order', orderId, { status: nextStatus, tableId })
@@ -521,7 +542,7 @@ export const registerCashPayment = onCall({ region: REGION }, async (request) =>
       paymentRequestStatus: 'paid',
       updatedAt: FieldValue.serverTimestamp(),
     })
-    if (tableRef && tableSnap?.exists) tx.update(tableRef, { status: 'free' })
+    if (tableRef && tableSnap?.exists) tx.update(tableRef, { status: nextTableStatus })
   })
 
   if (!paymentId) throw new HttpsError('internal', 'No se pudo confirmar el cobro.')
@@ -567,6 +588,7 @@ export const verifyPayment = onCall({ region: REGION }, async (request) => {
       ? db.collection('tables').doc(order.tableId)
       : null
     const tableSnap = tableRef ? await tx.get(tableRef) : null
+    const nextTableStatus = tableRef ? await tableStatusAfterOrderChange(tx, order.tableId as string, orderId) : 'free'
 
     tx.update(paymentRef, {
       status,
@@ -581,7 +603,7 @@ export const verifyPayment = onCall({ region: REGION }, async (request) => {
         paymentRequestStatus: 'paid',
         updatedAt: FieldValue.serverTimestamp(),
       })
-      if (tableRef && tableSnap?.exists) tx.update(tableRef, { status: 'free' })
+      if (tableRef && tableSnap?.exists) tx.update(tableRef, { status: nextTableStatus })
     } else {
       tx.update(orderRef, {
         pendingPaymentId: null,
