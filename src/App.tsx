@@ -11,7 +11,7 @@ import {
   subscribeProducts, subscribeAvailableProducts, subscribeCategories,
   subscribeTables, subscribeOrders, subscribeClientOrders, subscribeServiceRequests, subscribeClientServiceRequests,
   createProduct, updateProduct, deleteProduct, createCategory, deleteCategory,
-  createTable, rotateTableQrToken, updateTableStatus, deleteTable,
+  createTable, rotateTableQrToken,
   createOrder, updateOrderStatus,
   createServiceRequest, updateServiceRequestStatus,
   subscribePayments, verifyPayment, registerCashPayment, createPayment,
@@ -512,7 +512,7 @@ function TablesView() {
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
-    const unsub = subscribeTables((items) => { setTables(items); setLoading(false) })
+    const unsub = subscribeTables((items) => { setTables(items); setLoading(false) }, setError)
     return () => unsub()
   }, [])
 
@@ -560,22 +560,12 @@ function TablesView() {
     </div>
     {loading ? <div className="loading-state"><div className="login-spinner"/><p>Cargando mesas…</p></div> :
     <div className="tables-grid">{tables.map((t) => <article className="table-tile" key={t.id}>
-      <div className="table-tile-top"><span>MESA</span>
-        <div className="row-actions">
-          <button onClick={() => { if (confirm(`¿Eliminar la mesa ${t.number}?`)) deleteTable(t.id) }}><Icon name="trash" size={14}/></button>
-        </div>
-      </div>
+      <div className="table-tile-top"><span>MESA</span></div>
       <strong>{t.number}</strong>
       <span className={`status-badge ${t.status}`}><i/>{statusLabels[t.status]}</span>
       <div className="table-meta"><span>Asientos <b>{t.seats}</b></span></div>
       <button className="secondary" type="button" onClick={() => handleQr(t.id, t.number)}>Generar / renovar QR seguro</button>
-      <select className="tile-action-select" value={t.status} onChange={(e) => updateTableStatus(t.id, e.target.value as TableInfo['status'])}>
-        <option value="free">Disponible</option>
-        <option value="busy">Ocupada</option>
-        <option value="prep">En preparación</option>
-        <option value="ready">Pedido listo</option>
-        <option value="due">Cuenta pendiente</option>
-      </select>
+      <p className="page-intro" style={{ margin: '8px 0 0', fontSize: 11 }}>El estado cambia automáticamente con el pedido y el cobro.</p>
     </article>)}</div>}
     {showForm && <div className="modal-backdrop" onClick={() => setShowForm(false)}>
       <div className="product-form-modal" onClick={(e) => e.stopPropagation()}>
@@ -1022,7 +1012,7 @@ function KitchenApp({ role }: { role: Role }) {
   const prepOrders = orders.filter((o) => o.status === 'preparing')
   const readyOrders = orders.filter((o) => o.status === 'ready')
 
-  const handleStatus = async (id: string, status: Order['status']) => {
+  const handleStatus = async (id: string, status: 'accepted' | 'preparing' | 'ready') => {
     setActionError(null)
     try {
       await updateOrderStatus(id, status)
