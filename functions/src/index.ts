@@ -227,18 +227,15 @@ export const createOrder = onCall({ region: REGION }, async (request) => {
   const notes = typeof data.notes === 'string' ? data.notes.trim() : ''
   const tableToken = typeof data.tableToken === 'string' ? data.tableToken : ''
   if (!tableId || tableId.length > 128) throw new HttpsError('invalid-argument', 'Selecciona una mesa válida.')
+  if (!tableToken || tableToken.length < 32 || tableToken.length > 160) {
+    throw new HttpsError('permission-denied', 'Escanea el código QR válido de tu mesa.')
+  }
   if (notes.length > 500) throw new HttpsError('invalid-argument', 'La nota del pedido es demasiado larga.')
   if (!Array.isArray(data.items) || data.items.length < 1 || data.items.length > MAX_ORDER_LINES) {
     throw new HttpsError('invalid-argument', 'El pedido debe tener entre 1 y 10 productos diferentes.')
   }
 
-  const tableSnap = await requireValidTableToken(tableId, tableToken)
-
-  const normalizedItems: Array<{ productId: string; name: string; price: number; quantity: number; note: string }> = []
-  const productIds = new Set<string>()
-  let totalCents = 0
-
-  for (const rawItem of data.items) {
+  const normalizedInput = data.items.map((rawItem) => {
     const item = asRecord(rawItem)
     const productId = typeof item.productId === 'string' ? item.productId.trim() : ''
     const quantity = item.quantity
@@ -247,46 +244,71 @@ export const createOrder = onCall({ region: REGION }, async (request) => {
       throw new HttpsError('invalid-argument', 'Un producto tiene identificador o cantidad inválida.')
     }
     if (note.length > 200) throw new HttpsError('invalid-argument', 'Una nota de producto es demasiado larga.')
-    if (productIds.has(productId)) throw new HttpsError('invalid-argument', 'No repitas productos en líneas separadas; actualiza su cantidad.')
-    productIds.add(productId)
-
-    const productSnap = await db.collection('products').doc(productId).get()
-    const product = productSnap.data()
-    if (!productSnap.exists || product?.isAvailable !== true) {
-      throw new HttpsError('failed-precondition', 'Uno de los productos ya no está disponible. Actualiza el menú.')
-    }
-    const priceCents = moneyToCents(product.price)
-    if (priceCents <= 0) throw new HttpsError('failed-precondition', 'Un producto tiene un precio inválido.')
-    totalCents += priceCents * (quantity as number)
-    normalizedItems.push({
-      productId,
-      name: String(product.name ?? 'Producto').slice(0, 120),
-      price: centsToMoney(priceCents),
-      quantity: quantity as number,
-      note,
-    })
+    return { productId, quantity: quantity as number, note }
+  })
+  const productIds = new Set(normalizedInput.map((item) => item.productId))
+  if (productIds.size !== normalizedInput.length) {
+    throw new HttpsError('invalid-argument', 'No repitas productos en líneas separadas; actualiza su cantidad.')
   }
 
+  const tableRef = db.collection('tables').doc(tableId)
   const orderRef = db.collection('orders').doc()
-  await orderRef.set({
-    tableId,
-    clientId: uid,
-    items: normalizedItems,
-    totalAmount: centsToMoney(totalCents),
-    currency: 'PEN',
-    status: 'pending_review',
-    notes,
-    createdAt: FieldValue.serverTimestamp(),
-    acceptedAt: null,
-    preparedAt: null,
-    deliveredAt: null,
-    paidAt: null,
-    pendingPaymentId: null,
-    paymentRequestStatus: null,
+  let totalAmount = 0
+  await db.runTransaction(async (tx) => {
+    // All reads happen before the writes so table authorization and pricing
+    // are checked atomically with the order creation.
+    const tableSnap = await tx.get(tableRef)
+    const storedHash = tableSnap.data()?.qrTokenHash
+    if (!tableSnap.exists || typeof storedHash !== 'string' || hashTableToken(tableToken) !== storedHash) {
+      throw new HttpsError('permission-denied', 'El código QR no es válido o fue renovado. Escanea el QR actualizado de tu mesa.')
+    }
+
+    const productSnaps = await Promise.all(
+      normalizedInput.map((item) => tx.get(db.collection('products').doc(item.productId))),
+    )
+    const normalizedItems: Array<{ productId: string; name: string; price: number; quantity: number; note: string }> = []
+    let totalCents = 0
+
+    normalizedInput.forEach((item, index) => {
+      const productSnap = productSnaps[index]
+      const product = productSnap.data()
+      if (!productSnap.exists || product?.isAvailable !== true) {
+        throw new HttpsError('failed-precondition', 'Uno de los productos ya no está disponible. Actualiza el menú.')
+      }
+      const priceCents = moneyToCents(product.price)
+      if (priceCents <= 0) throw new HttpsError('failed-precondition', 'Un producto tiene un precio inválido.')
+      totalCents += priceCents * item.quantity
+      normalizedItems.push({
+        productId: item.productId,
+        name: String(product.name ?? 'Producto').slice(0, 120),
+        price: centsToMoney(priceCents),
+        quantity: item.quantity,
+        note: item.note,
+      })
+    })
+
+    totalAmount = centsToMoney(totalCents)
+    tx.create(orderRef, {
+      tableId,
+      clientId: uid,
+      items: normalizedItems,
+      totalAmount,
+      currency: 'PEN',
+      status: 'pending_review',
+      notes,
+      createdAt: FieldValue.serverTimestamp(),
+      acceptedAt: null,
+      preparedAt: null,
+      deliveredAt: null,
+      paidAt: null,
+      pendingPaymentId: null,
+      paymentRequestStatus: null,
+    })
+    tx.update(tableRef, { status: 'busy' })
   })
-  await tableSnap.ref.update({ status: 'busy' })
-  await writeAudit(uid, 'order.created', 'order', orderRef.id, { totalAmount: centsToMoney(totalCents), itemCount: normalizedItems.length })
-  return { orderId: orderRef.id, totalAmount: centsToMoney(totalCents) }
+
+  await writeAudit(uid, 'order.created', 'order', orderRef.id, { totalAmount, itemCount: normalizedInput.length, tableId })
+  return { orderId: orderRef.id, totalAmount }
 })
 
 /**
