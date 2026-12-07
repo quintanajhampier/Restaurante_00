@@ -4,6 +4,8 @@ import {
   onSnapshot,
   query,
   where,
+  orderBy,
+  limit,
   addDoc,
   updateDoc,
   deleteDoc,
@@ -240,7 +242,7 @@ export async function deleteTable(id: string): Promise<void> {
 // ------------------------------------------------------------------
 
 export function subscribeOrders(onData: (orders: Order[]) => void, onError?: (msg: string) => void): Unsubscribe {
-  return onSnapshot(collection(db, 'orders'),
+  return onSnapshot(query(collection(db, 'orders'), orderBy('createdAt', 'desc'), limit(500)),
     (snap) => {
       const orders = mapSnapshot(snap, orderFromDoc)
       orders.sort((a, b) => b.createdAt - a.createdAt)
@@ -258,7 +260,7 @@ export function subscribeClientOrders(onData: (orders: Order[]) => void, onError
     onData([])
     return () => {}
   }
-  const q = query(collection(db, 'orders'), where('clientId', '==', uid))
+  const q = query(collection(db, 'orders'), where('clientId', '==', uid), orderBy('createdAt', 'desc'), limit(100))
   return onSnapshot(q,
     (snap) => {
       const orders = mapSnapshot(snap, orderFromDoc)
@@ -351,7 +353,7 @@ function listenServiceRequests(
 }
 
 export function subscribeServiceRequests(onData: (reqs: ServiceRequest[]) => void, onError?: (msg: string) => void): Unsubscribe {
-  return listenServiceRequests(collection(db, 'service_requests'), onData, onError)
+  return listenServiceRequests(query(collection(db, 'service_requests'), orderBy('createdAt', 'desc'), limit(300)), onData, onError)
 }
 
 /** La consulta queda limitada al UID del cliente; las reglas no son filtros. */
@@ -360,7 +362,7 @@ export function subscribeClientServiceRequests(
   onData: (reqs: ServiceRequest[]) => void,
   onError?: (msg: string) => void,
 ): Unsubscribe {
-  const q = query(collection(db, 'service_requests'), where('clientId', '==', uid))
+  const q = query(collection(db, 'service_requests'), where('clientId', '==', uid), orderBy('createdAt', 'desc'), limit(100))
   return listenServiceRequests(q, onData, onError)
 }
 
@@ -394,7 +396,7 @@ export async function updateServiceRequestStatus(id: string, status: ServiceRequ
 // ------------------------------------------------------------------
 
 export function subscribePayments(onData: (payments: Payment[]) => void, onError?: (msg: string) => void): Unsubscribe {
-  return onSnapshot(collection(db, 'payments'),
+  return onSnapshot(query(collection(db, 'payments'), orderBy('createdAt', 'desc'), limit(500)),
     (snap) => {
       const payments: Payment[] = mapSnapshot(snap, (d) => {
         const data = d.data()
@@ -457,7 +459,7 @@ export async function verifyPayment(id: string, status: 'paid' | 'rejected'): Pr
 // ------------------------------------------------------------------
 
 export function subscribeExpenses(onData: (expenses: Expense[]) => void, onError?: (msg: string) => void): Unsubscribe {
-  return onSnapshot(collection(db, 'expenses'),
+  return onSnapshot(query(collection(db, 'expenses'), orderBy('createdAt', 'desc'), limit(500)),
     (snap) => {
       const expenses: Expense[] = mapSnapshot(snap, (d) => {
         const data = d.data()
@@ -496,7 +498,7 @@ export async function deleteExpense(id: string): Promise<void> {
 // ------------------------------------------------------------------
 
 export function subscribeReviews(onData: (reviews: Review[]) => void, onError?: (msg: string) => void): Unsubscribe {
-  return onSnapshot(collection(db, 'reviews'),
+  return onSnapshot(query(collection(db, 'reviews'), orderBy('createdAt', 'desc'), limit(500)),
     (snap) => {
       const reviews: Review[] = mapSnapshot(snap, (d) => {
         const data = d.data()
@@ -634,7 +636,7 @@ export async function checkOut(): Promise<void> {
 }
 
 export function subscribeAttendance(onData: (records: AttendanceRecord[]) => void, onError?: (msg: string) => void): Unsubscribe {
-  return onSnapshot(collection(db, 'attendance'),
+  return onSnapshot(query(collection(db, 'attendance'), orderBy('checkInAt', 'desc'), limit(500)),
     (snap) => {
       const records: AttendanceRecord[] = mapSnapshot(snap, (d) => {
         const data = d.data()
