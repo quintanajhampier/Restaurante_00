@@ -29,6 +29,8 @@ import {
   createTableOnServer,
   rotateTableQrTokenOnServer,
   createServiceRequestOnServer,
+  checkInOnServer,
+  checkOutOnServer,
 } from './backend'
 import type { Auth } from 'firebase/auth'
 import type {
@@ -626,54 +628,43 @@ export async function createEmployeeRecord(
  * fecha: si ya existe un registro abierto del día, no duplica.
  */
 export async function checkIn(): Promise<void> {
-  const uid = auth.currentUser?.uid
-  if (!uid) throw new Error('No hay usuario autenticado.')
-  const today = new Date().toLocaleDateString('en-CA') // YYYY-MM-DD en zona local
-  const q = query(collection(db, 'attendance'), where('employeeId', '==', uid), where('date', '==', today))
-  const existing = await getDocs(q)
-  if (!existing.empty) throw new Error('Ya registraste tu entrada hoy.')
-  // Nombre desde su propio documento de empleado
-  const empSnap = await getDoc(doc(db, 'employees', uid))
-  const name = empSnap.exists() ? ((empSnap.data().fullName as string) ?? '') : ''
-  await addDoc(collection(db, 'attendance'), {
-    employeeId: uid,
-    employeeName: name,
-    date: today,
-    checkInAt: serverTimestamp(),
-    checkOutAt: null,
-  })
+  await checkInOnServer()
 }
 
-/**
- * Registra salida sobre el registro abierto del día.
- */
 export async function checkOut(): Promise<void> {
-  const uid = auth.currentUser?.uid
-  if (!uid) throw new Error('No hay usuario autenticado.')
-  const today = new Date().toLocaleDateString('en-CA')
-  const q = query(collection(db, 'attendance'), where('employeeId', '==', uid), where('date', '==', today))
-  const open = await getDocs(q)
-  if (open.empty) throw new Error('No tienes una entrada registrada hoy.')
-  const record = open.docs.find((d) => !d.data().checkOutAt)
-  if (!record) throw new Error('Ya registraste tu salida hoy.')
-  await updateDoc(record.ref, { checkOutAt: serverTimestamp() })
+  await checkOutOnServer()
+}
+
+function attendanceFromDoc(d: QueryDocumentSnapshot<DocumentData>): AttendanceRecord {
+  const data = d.data()
+  return {
+    id: d.id,
+    employeeId: typeof data.employeeId === 'string' ? data.employeeId : '',
+    employeeName: typeof data.employeeName === 'string' ? data.employeeName : '',
+    date: typeof data.date === 'string' ? data.date : '',
+    checkInAt: timestampToMillis(data.checkInAt) ?? 0,
+    checkOutAt: timestampToMillis(data.checkOutAt),
+  }
+}
+
+export function subscribeEmployeeAttendance(
+  uid: string,
+  onData: (records: AttendanceRecord[]) => void,
+  onError?: (msg: string) => void,
+): Unsubscribe {
+  const q = query(collection(db, 'attendance'), where('employeeId', '==', uid), orderBy('checkInAt', 'desc'), limit(30))
+  return onSnapshot(q,
+    (snap) => onData(mapSnapshot(snap, attendanceFromDoc)),
+    (err) => {
+      console.error('[attendance:employee] listener error:', err)
+      onError?.('No se pudo cargar tu asistencia.')
+    })
 }
 
 export function subscribeAttendance(onData: (records: AttendanceRecord[]) => void, onError?: (msg: string) => void): Unsubscribe {
   return onSnapshot(query(collection(db, 'attendance'), orderBy('checkInAt', 'desc'), limit(500)),
     (snap) => {
-      const records: AttendanceRecord[] = mapSnapshot(snap, (d) => {
-        const data = d.data()
-        return {
-          id: d.id,
-          employeeId: data.employeeId ?? '',
-          employeeName: data.employeeName ?? '',
-          date: data.date ?? '',
-          checkInAt: data.checkInAt?.toMillis?.() ?? 0,
-          checkOutAt: data.checkOutAt?.toMillis?.() ?? null,
-        }
-      })
-      records.sort((a, b) => b.checkInAt - a.checkInAt)
+      const records = mapSnapshot(snap, attendanceFromDoc)
       onData(records)
     },
     (err) => {
