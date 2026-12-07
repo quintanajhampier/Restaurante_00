@@ -163,17 +163,6 @@ service cloud.firestore {
     match /tables/{tableId} {
       allow read: if isClient() || isActiveStaff();
       allow create: if false;
-      /* Tables are provisioned by Cloud Functions, which store only a hash of the private QR token. */
-      allow create: if isAdminLevel()
-        && request.resource.data.keys().hasOnly(['number', 'seats', 'status', 'createdAt'])
-        && request.resource.data.number is string
-        && request.resource.data.number.size() >= 1
-        && request.resource.data.number.size() <= 12
-        && request.resource.data.seats is int
-        && request.resource.data.seats >= 1
-        && request.resource.data.seats <= 20
-        && request.resource.data.status == 'free'
-        && request.resource.data.createdAt == request.time;
       allow update: if isAdminLevel()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
         && request.resource.data.status in ['free', 'busy', 'prep', 'ready', 'due'];
@@ -183,29 +172,7 @@ service cloud.firestore {
     match /service_requests/{requestId} {
       allow read: if (isClient() && resource.data.clientId == request.auth.uid)
         || isActiveStaff();
-
       allow create: if false;
-      /* Client service requests must carry a table QR token and are created by a callable function. */
-      allow create: if isClient()
-        && request.resource.data.keys().hasOnly([
-          'tableId', 'tableNumber', 'clientId', 'request', 'comment',
-          'status', 'attendedBy', 'attendedAt', 'createdAt'
-        ])
-        && request.resource.data.clientId == request.auth.uid
-        && request.resource.data.tableId is string
-        && exists(/databases/$(database)/documents/tables/$(request.resource.data.tableId))
-        && get(/databases/$(database)/documents/tables/$(request.resource.data.tableId)).data.number
-          == request.resource.data.tableNumber
-        && request.resource.data.tableNumber is string
-        && request.resource.data.request is string
-        && request.resource.data.request.size() >= 1
-        && request.resource.data.request.size() <= 100
-        && request.resource.data.comment is string
-        && request.resource.data.comment.size() <= 300
-        && request.resource.data.status == 'pending'
-        && request.resource.data.attendedBy == null
-        && request.resource.data.attendedAt == null
-        && request.resource.data.createdAt == request.time;
 
       allow update: if hasRole('waiter')
         && request.resource.data.diff(resource.data).affectedKeys()
