@@ -129,7 +129,7 @@ service cloud.firestore {
         || isActiveStaff();
       allow create: if false;
 
-      allow update: if hasRole('kitchen')
+      allow update: if hasAnyRole(['owner', 'admin', 'kitchen'])
         && request.resource.data.diff(resource.data).affectedKeys()
           .hasOnly(['status', 'acceptedAt', 'preparedAt'])
         && (
@@ -143,7 +143,7 @@ service cloud.firestore {
             && request.resource.data.preparedAt == request.time)
         );
 
-      allow update: if hasRole('waiter')
+      allow update: if hasAnyRole(['owner', 'admin', 'waiter'])
         && resource.data.status == 'ready'
         && request.resource.data.status == 'delivered'
         && request.resource.data.deliveredAt == request.time
