@@ -201,21 +201,29 @@ export const createServiceRequest = onCall({ region: REGION }, async (request) =
   const tableToken = typeof data.tableToken === 'string' ? data.tableToken : ''
   const requestText = typeof data.request === 'string' ? data.request.trim() : ''
   const comment = typeof data.comment === 'string' ? data.comment.trim() : ''
-  if (!tableId || requestText.length < 1 || requestText.length > 100 || comment.length > 300) {
+  if (!tableId || !tableToken || requestText.length < 1 || requestText.length > 100 || comment.length > 300) {
     throw new HttpsError('invalid-argument', 'La solicitud contiene datos inválidos.')
   }
-  const tableSnap = await requireValidTableToken(tableId, tableToken)
+
+  const tableRef = db.collection('tables').doc(tableId)
   const requestRef = db.collection('service_requests').doc()
-  await requestRef.create({
-    tableId,
-    tableNumber: String(tableSnap.data()?.number ?? ''),
-    clientId: uid,
-    request: requestText,
-    comment,
-    status: 'pending',
-    attendedBy: null,
-    attendedAt: null,
-    createdAt: FieldValue.serverTimestamp(),
+  await db.runTransaction(async (tx) => {
+    const tableSnap = await tx.get(tableRef)
+    const storedHash = tableSnap.data()?.qrTokenHash
+    if (!tableSnap.exists || typeof storedHash !== 'string' || hashTableToken(tableToken) !== storedHash) {
+      throw new HttpsError('permission-denied', 'El código QR no es válido o fue renovado. Escanea el QR actualizado de tu mesa.')
+    }
+    tx.create(requestRef, {
+      tableId,
+      tableNumber: String(tableSnap.data()?.number ?? ''),
+      clientId: uid,
+      request: requestText,
+      comment,
+      status: 'pending',
+      attendedBy: null,
+      attendedAt: null,
+      createdAt: FieldValue.serverTimestamp(),
+    })
   })
   return { requestId: requestRef.id }
 })
@@ -398,11 +406,18 @@ export const registerCashPayment = onCall({ region: REGION }, async (request) =>
     if (!['delivered', 'pending_payment'].includes(String(order?.status))) {
       throw new HttpsError('failed-precondition', 'El pedido debe estar entregado antes de cobrar.')
     }
+
     const pricedOrder = await priceOrderSnapshot(tx, order ?? {})
     const amount = pricedOrder.amount
     const pendingId = typeof order?.pendingPaymentId === 'string' ? order.pendingPaymentId : ''
     const pendingRef = pendingId ? db.collection('payments').doc(pendingId) : null
+    const createdRef = db.collection('payments').doc('cash_' + orderId)
+    const tableRef = typeof order?.tableId === 'string' ? db.collection('tables').doc(order.tableId) : null
+
+    // Complete every transaction read before issuing its first write.
     const pendingSnap = pendingRef ? await tx.get(pendingRef) : null
+    const createdSnap = await tx.get(createdRef)
+    const tableSnap = tableRef ? await tx.get(tableRef) : null
 
     if (pendingSnap?.exists && pendingSnap.data()?.method === 'cash' && pendingSnap.data()?.status === 'pending') {
       paymentId = pendingSnap.id
@@ -422,22 +437,23 @@ export const registerCashPayment = onCall({ region: REGION }, async (request) =>
           verifiedAt: FieldValue.serverTimestamp(),
         })
       }
-      const createdRef = db.collection('payments').doc('cash_' + orderId)
-      const createdSnap = await tx.get(createdRef)
       paymentId = createdRef.id
-      if (!createdSnap.exists || createdSnap.data()?.status !== 'paid') tx.set(createdRef, {
-        orderId,
-        clientId: String(order?.clientId ?? ''),
-        amount,
-        method: 'cash',
-        status: 'paid',
-        reference: 'Efectivo recibido en caja',
-        proofUrl: null,
-        verifiedBy: uid,
-        verifiedAt: FieldValue.serverTimestamp(),
-        createdAt: FieldValue.serverTimestamp(),
-      })
+      if (!createdSnap.exists || createdSnap.data()?.status !== 'paid') {
+        tx.set(createdRef, {
+          orderId,
+          clientId: String(order?.clientId ?? ''),
+          amount,
+          method: 'cash',
+          status: 'paid',
+          reference: 'Efectivo recibido en caja',
+          proofUrl: null,
+          verifiedBy: uid,
+          verifiedAt: FieldValue.serverTimestamp(),
+          createdAt: FieldValue.serverTimestamp(),
+        })
+      }
     }
+
     tx.update(orderRef, {
       status: 'paid',
       items: pricedOrder.items,
@@ -447,13 +463,13 @@ export const registerCashPayment = onCall({ region: REGION }, async (request) =>
       paymentRequestStatus: 'paid',
       updatedAt: FieldValue.serverTimestamp(),
     })
+    if (tableRef && tableSnap?.exists) tx.update(tableRef, { status: 'free' })
   })
 
   if (!paymentId) throw new HttpsError('internal', 'No se pudo confirmar el cobro.')
   await writeAudit(uid, 'payment.cash.confirmed', 'order', orderId, { paymentId })
   return { paymentId }
 })
-
 /**
  * Caja valida el importe registrado frente al total inmutable del pedido.
  */
@@ -489,6 +505,11 @@ export const verifyPayment = onCall({ region: REGION }, async (request) => {
     if (paymentCents !== orderCents) {
       throw new HttpsError('failed-precondition', 'El importe del aviso no coincide con el total del pedido.')
     }
+    const tableRef = status === 'paid' && typeof order.tableId === 'string'
+      ? db.collection('tables').doc(order.tableId)
+      : null
+    const tableSnap = tableRef ? await tx.get(tableRef) : null
+
     tx.update(paymentRef, {
       status,
       verifiedBy: uid,
@@ -497,10 +518,12 @@ export const verifyPayment = onCall({ region: REGION }, async (request) => {
     if (status === 'paid') {
       tx.update(orderRef, {
         status: 'paid',
+        pendingPaymentId: paymentId,
         paidAt: FieldValue.serverTimestamp(),
         paymentRequestStatus: 'paid',
         updatedAt: FieldValue.serverTimestamp(),
       })
+      if (tableRef && tableSnap?.exists) tx.update(tableRef, { status: 'free' })
     } else {
       tx.update(orderRef, {
         pendingPaymentId: null,
@@ -513,7 +536,6 @@ export const verifyPayment = onCall({ region: REGION }, async (request) => {
   await writeAudit(uid, status === 'paid' ? 'payment.yape.approved' : 'payment.yape.rejected', 'payment', paymentId, { orderId })
   return { paymentId, status }
 })
-
 
 /**
  * Crea o vincula una cuenta de acceso real para un trabajador.
