@@ -74,3 +74,11 @@ export function createServiceRequestOnServer(
 ): Promise<{ requestId: string }> {
   return call('createServiceRequest', { tableId, tableToken, request, comment })
 }
+
+export function checkInOnServer(): Promise<{ date: string }> {
+  return call('checkIn', {})
+}
+
+export function checkOutOnServer(): Promise<{ date: string }> {
+  return call('checkOut', {})
+}
