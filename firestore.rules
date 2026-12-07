@@ -2,275 +2,236 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-
-    // ============================================================
-    // FUNCIONES DE VALIDACIÓN
-    // ============================================================
-
     function isStaff() {
-      return request.auth != null && !request.auth.token.firebase.sign_in_provider.contains('anonymous');
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider != 'anonymous';
     }
 
     function isClient() {
-      return request.auth != null && request.auth.token.firebase.sign_in_provider.contains('anonymous');
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider == 'anonymous';
     }
 
-    function getRole() {
-      return get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.role;
+    function employeeExists() {
+      return isStaff()
+        && exists(/databases/$(database)/documents/employees/$(request.auth.uid));
+    }
+
+    function employeeData() {
+      return get(/databases/$(database)/documents/employees/$(request.auth.uid)).data;
     }
 
     function hasRole(role) {
-      return isStaff()
-        && exists(/databases/$(database)/documents/employees/$(request.auth.uid))
-        && getRole() == role;
+      return employeeExists()
+        && employeeData().status == 'active'
+        && employeeData().role == role;
     }
 
     function hasAnyRole(roles) {
-      return isStaff()
-        && exists(/databases/$(database)/documents/employees/$(request.auth.uid))
-        && getRole() in roles;
+      return employeeExists()
+        && employeeData().status == 'active'
+        && employeeData().role in roles;
     }
 
     function isActiveStaff() {
-      return isStaff()
-        && exists(/databases/$(database)/documents/employees/$(request.auth.uid))
-        && get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.status == 'active';
+      return hasAnyRole(['owner', 'admin', 'cashier', 'kitchen', 'waiter']);
     }
 
     function isAdminLevel() {
       return hasAnyRole(['owner', 'admin']);
     }
 
-    // ============================================================
-    // EMPLEADOS — /employees/{uid}
-    // ============================================================
+    function isCashierLevel() {
+      return hasAnyRole(['owner', 'admin', 'cashier']);
+    }
+
+    function validProduct(data) {
+      return data.keys().hasOnly([
+          'name', 'description', 'price', 'category', 'imageUrl',
+          'imagePublicId', 'isAvailable', 'createdAt'
+        ])
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 120
+        && data.description is string
+        && data.description.size() <= 500
+        && data.price is number
+        && data.price >= 0
+        && data.price <= 100000
+        && data.category is string
+        && data.category.size() <= 120
+        && data.imageUrl is string
+        && data.imageUrl.size() <= 2048
+        && data.imagePublicId is string
+        && data.imagePublicId.size() <= 255
+        && data.isAvailable is bool
+        && data.createdAt is timestamp;
+    }
 
     match /employees/{uid} {
       allow read: if (isAdminLevel() && isActiveStaff())
-                   || (isStaff() && request.auth.uid == uid);
+        || (isStaff() && request.auth.uid == uid);
 
       allow create: if hasRole('owner')
         && request.resource.data.keys().hasOnly(['fullName', 'email', 'role', 'status', 'createdAt'])
         && request.resource.data.fullName is string
         && request.resource.data.fullName.size() >= 3
+        && request.resource.data.fullName.size() <= 100
         && request.resource.data.email is string
+        && request.resource.data.email.size() >= 5
+        && request.resource.data.email.size() <= 254
         && request.resource.data.role in ['owner', 'admin', 'cashier', 'kitchen', 'waiter']
-        && request.resource.data.status in ['active', 'inactive'];
+        && request.resource.data.status in ['active', 'inactive']
+        && request.resource.data.createdAt == request.time;
 
       allow update: if hasRole('owner')
         && request.auth.uid != uid
         && request.resource.data.keys().hasOnly(['fullName', 'email', 'role', 'status', 'createdAt'])
+        && request.resource.data.fullName is string
+        && request.resource.data.fullName.size() >= 3
+        && request.resource.data.fullName.size() <= 100
+        && request.resource.data.email is string
+        && request.resource.data.email.size() >= 5
+        && request.resource.data.email.size() <= 254
         && request.resource.data.role in ['owner', 'admin', 'cashier', 'kitchen', 'waiter']
         && request.resource.data.status in ['active', 'inactive'];
 
       allow delete: if hasRole('owner') && request.auth.uid != uid;
     }
 
-    // ============================================================
-    // PRODUCTOS — /products/{productId}
-    // ============================================================
-
     match /products/{productId} {
-      allow read: if (isClient() && resource.data.isAvailable == true)
-                   || isActiveStaff();
-      allow create, update, delete: if isAdminLevel() && isActiveStaff();
+      allow read: if (isClient() && resource.data.isAvailable == true) || isActiveStaff();
+      allow create: if isAdminLevel()
+        && validProduct(request.resource.data)
+        && request.resource.data.createdAt == request.time;
+      allow update: if isAdminLevel()
+        && validProduct(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['name', 'description', 'price', 'category', 'imageUrl', 'imagePublicId', 'isAvailable']);
+      allow delete: if isAdminLevel();
     }
-
-    // ============================================================
-    // CATEGORÍAS — /categories/{categoryId}
-    // ============================================================
 
     match /categories/{categoryId} {
       allow read: if isClient() || isActiveStaff();
-      allow create, update, delete: if isAdminLevel() && isActiveStaff();
+      allow create, update: if isAdminLevel()
+        && request.resource.data.keys().hasOnly(['name', 'order'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 1
+        && request.resource.data.name.size() <= 60
+        && request.resource.data.order is number
+        && request.resource.data.order >= 0;
+      allow delete: if isAdminLevel();
     }
 
-    // ============================================================
-    // PEDIDOS — /orders/{orderId}
-    // ============================================================
-    // El cliente envía SOLO identificadores, cantidades y notas.
-    // Los precios vivan en /products y el importe real lo calcula
-    // el personal (caja) desde datos confiables. totalAmount == 0
-    // en la creación: ningún campo monetario es confiable si viene
-    // del cliente.
-
-    function isValidOrderItem(i) {
-      return request.resource.data.items[i] is map
-        && request.resource.data.items[i].keys().hasOnly(['productId', 'name', 'quantity', 'note'])
-        && request.resource.data.items[i].productId is string
-        && request.resource.data.items[i].name is string
-        && request.resource.data.items[i].name.size() <= 120
-        && request.resource.data.items[i].productId is string
-        && exists(/databases/$(database)/documents/products/$(request.resource.data.items[i].productId))
-        && get(/databases/$(database)/documents/products/$(request.resource.data.items[i].productId)).data.isAvailable == true
-        && request.resource.data.items[i].quantity is number
-        && request.resource.data.items[i].quantity >= 1
-        && request.resource.data.items[i].quantity <= 20
-        && request.resource.data.items[i].note is string;
-    }
-
+    // Los pedidos y sus precios se crean en Cloud Functions (Admin SDK).
     match /orders/{orderId} {
       allow read: if (isClient() && resource.data.clientId == request.auth.uid)
-                   || isActiveStaff();
+        || isActiveStaff();
+      allow create: if false;
 
-      allow create: if isClient()
-        && request.resource.data.keys().hasOnly(['tableId', 'clientId', 'items', 'totalAmount', 'status', 'notes', 'createdAt', 'acceptedAt', 'preparedAt', 'deliveredAt'])
-        && request.resource.data.clientId == request.auth.uid
-        && request.resource.data.tableId is string
-        && exists(/databases/$(database)/documents/tables/$(request.resource.data.tableId))
-        && request.resource.data.totalAmount == 0
-        && request.resource.data.status == 'pending_review'
-        && request.resource.data.notes is string
-        && request.resource.data.createdAt == request.time
-        && request.resource.data.acceptedAt == null
-        && request.resource.data.preparedAt == null
-        && request.resource.data.deliveredAt == null
-        && request.resource.data.items is list
-        && request.resource.data.items.size() >= 1
-        && request.resource.data.items.size() <= 10
-        && (request.resource.data.items.size() < 1 || isValidOrderItem(0))
-        && (request.resource.data.items.size() < 2 || isValidOrderItem(1))
-        && (request.resource.data.items.size() < 3 || isValidOrderItem(2))
-        && (request.resource.data.items.size() < 4 || isValidOrderItem(3))
-        && (request.resource.data.items.size() < 5 || isValidOrderItem(4))
-        && (request.resource.data.items.size() < 6 || isValidOrderItem(5))
-        && (request.resource.data.items.size() < 7 || isValidOrderItem(6))
-        && (request.resource.data.items.size() < 8 || isValidOrderItem(7))
-        && (request.resource.data.items.size() < 9 || isValidOrderItem(8))
-        && (request.resource.data.items.size() < 10 || isValidOrderItem(9));
-
-      // Cocina: aceptar (pending_review -> accepted), preparar
-      // (accepted -> preparing) y marcar listo (preparing -> ready).
-      // Nunca puede marcar entregado ni pagado.
       allow update: if hasRole('kitchen')
-        && isActiveStaff()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'acceptedAt', 'preparedAt'])
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'acceptedAt', 'preparedAt'])
         && (
-          (resource.data.status == 'pending_review' && request.resource.data.status == 'accepted')
-          || (resource.data.status == 'accepted' && request.resource.data.status == 'preparing')
-          || (resource.data.status == 'preparing' && request.resource.data.status == 'ready')
+          (resource.data.status == 'pending_review'
+            && request.resource.data.status == 'accepted'
+            && request.resource.data.acceptedAt == request.time)
+          || (resource.data.status == 'accepted'
+            && request.resource.data.status == 'preparing')
+          || (resource.data.status == 'preparing'
+            && request.resource.data.status == 'ready'
+            && request.resource.data.preparedAt == request.time)
         );
 
-      // Mesero: solo puede marcar como entregado un pedido listo.
       allow update: if hasRole('waiter')
-        && isActiveStaff()
         && resource.data.status == 'ready'
         && request.resource.data.status == 'delivered'
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'deliveredAt']);
+        && request.resource.data.deliveredAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'deliveredAt']);
 
-      // Caja: solo puede cerrar la cuenta (marcar pagado).
-      allow update: if hasRole('cashier')
-        && isActiveStaff()
-        && resource.data.status in ['delivered', 'pending_payment']
-        && request.resource.data.status == 'paid'
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']);
-
-      allow update, delete: if isAdminLevel() && isActiveStaff();
+      allow update, delete: if isAdminLevel();
     }
 
-    // ============================================================
-    // PAGOS — /payments/{paymentId}
-    // ============================================================
-    // Cliente: informa pagos que quedan PENDIENTES de verificación.
-    // Nunca puede marcar paid.
-    // Caja: registra cobros en efectivo (paid, vía transacción
-    // idempotente con ID derivado del pedido) y verifica Yape.
-
+    // Solo el backend puede crear, modificar o eliminar pagos.
     match /payments/{paymentId} {
       allow read: if (isClient() && resource.data.clientId == request.auth.uid)
-                   || isActiveStaff();
-
-      allow create: if (
-          // Aviso del cliente (queda pendiente de verificación)
-          (isClient()
-            && request.resource.data.keys().hasOnly(['orderId', 'clientId', 'amount', 'method', 'status', 'reference', 'proofUrl', 'verifiedBy', 'verifiedAt', 'createdAt'])
-            && request.resource.data.clientId == request.auth.uid
-            && request.resource.data.orderId is string
-            && request.resource.data.orderId.size() > 0
-            && exists(/databases/$(database)/documents/orders/$(request.resource.data.orderId))
-            && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.clientId == request.auth.uid
-            && request.resource.data.amount is number
-            && request.resource.data.amount > 0
-            && request.resource.data.method in ['cash', 'yape']
-            && request.resource.data.status in ['pending', 'pending_verification']
-            && request.resource.data.verifiedBy == null
-            && request.resource.data.verifiedAt == null
-            && request.resource.data.proofUrl == null
-            && request.resource.data.createdAt == request.time)
-          || (
-            // Cobro en efectivo registrado por el personal en caja.
-            // El clientId es el del pedido (no el del cajero). Ventas
-            // manuales usan orderId == 'manual'.
-            hasAnyRole(['cashier', 'owner', 'admin'])
-            && isActiveStaff()
-            && request.resource.data.keys().hasOnly(['orderId', 'clientId', 'amount', 'method', 'status', 'reference', 'proofUrl', 'verifiedBy', 'verifiedAt', 'createdAt'])
-            && request.resource.data.method == 'cash'
-            && request.resource.data.status == 'paid'
-            && request.resource.data.amount is number
-            && request.resource.data.amount > 0
-            && request.resource.data.clientId is string
-            && (request.resource.data.orderId == 'manual'
-              || (request.resource.data.orderId is string
-                && exists(/databases/$(database)/documents/orders/$(request.resource.data.orderId))))
-            && request.resource.data.verifiedBy == request.auth.uid
-            && request.resource.data.createdAt == request.time)
-        );
-
-      // Caja: verifica comprobantes pendientes (aprueba o rechaza).
-      allow update: if (hasRole('cashier')
-          && isActiveStaff()
-          && resource.data.status == 'pending_verification'
-          && request.resource.data.status in ['paid', 'rejected']
-          && request.resource.data.verifiedBy == request.auth.uid
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'verifiedBy', 'verifiedAt', 'amount']))
-        || (isAdminLevel() && isActiveStaff());
-
-      allow delete: if isAdminLevel() && isActiveStaff();
+        || isCashierLevel();
+      allow create, update, delete: if false;
     }
-
-    // ============================================================
-    // MESAS — /tables/{tableId}
-    // ============================================================
 
     match /tables/{tableId} {
       allow read: if isClient() || isActiveStaff();
-      allow create, update, delete: if isAdminLevel() && isActiveStaff();
+      allow create: if isAdminLevel()
+        && request.resource.data.keys().hasOnly(['number', 'seats', 'status', 'createdAt'])
+        && request.resource.data.number is string
+        && request.resource.data.number.size() >= 1
+        && request.resource.data.number.size() <= 12
+        && request.resource.data.seats is int
+        && request.resource.data.seats >= 1
+        && request.resource.data.seats <= 20
+        && request.resource.data.status == 'free'
+        && request.resource.data.createdAt == request.time;
+      allow update: if isAdminLevel()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status in ['free', 'busy', 'prep', 'ready', 'due'];
+      allow delete: if isAdminLevel();
     }
-
-    // ============================================================
-    // SOLICITUDES DE ATENCIÓN — /service_requests/{requestId}
-    // ============================================================
 
     match /service_requests/{requestId} {
       allow read: if (isClient() && resource.data.clientId == request.auth.uid)
-                   || isActiveStaff();
+        || isActiveStaff();
+
       allow create: if isClient()
+        && request.resource.data.keys().hasOnly([
+          'tableId', 'tableNumber', 'clientId', 'request', 'comment',
+          'status', 'attendedBy', 'attendedAt', 'createdAt'
+        ])
         && request.resource.data.clientId == request.auth.uid
-        && request.resource.data.status == 'pending'
+        && request.resource.data.tableId is string
+        && exists(/databases/$(database)/documents/tables/$(request.resource.data.tableId))
+        && get(/databases/$(database)/documents/tables/$(request.resource.data.tableId)).data.number
+          == request.resource.data.tableNumber
+        && request.resource.data.tableNumber is string
         && request.resource.data.request is string
         && request.resource.data.request.size() >= 1
-        && request.resource.data.comment is string;
-      allow update: if (hasRole('waiter')
-          && isActiveStaff()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'attendedBy', 'attendedAt'])
-          && request.resource.data.status in ['attending', 'done'])
-        || (isAdminLevel() && isActiveStaff());
-      allow delete: if isAdminLevel() && isActiveStaff();
-    }
+        && request.resource.data.request.size() <= 100
+        && request.resource.data.comment is string
+        && request.resource.data.comment.size() <= 300
+        && request.resource.data.status == 'pending'
+        && request.resource.data.attendedBy == null
+        && request.resource.data.attendedAt == null
+        && request.resource.data.createdAt == request.time;
 
-    // ============================================================
-    // RESEÑAS PRIVADAS — /reviews/{reviewId}
-    // ============================================================
-    // El cliente solo crea; nunca lee (privacidad del feedback).
-    // Administración lee, responde y cambia el estado.
+      allow update: if hasRole('waiter')
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'attendedBy', 'attendedAt'])
+        && (
+          (resource.data.status == 'pending'
+            && request.resource.data.status == 'attending'
+            && request.resource.data.attendedBy == request.auth.uid
+            && request.resource.data.attendedAt == request.time)
+          || (resource.data.status == 'attending'
+            && resource.data.attendedBy == request.auth.uid
+            && request.resource.data.status == 'done'
+            && request.resource.data.attendedBy == request.auth.uid
+            && request.resource.data.attendedAt == request.time)
+        );
+
+      allow update, delete: if isAdminLevel();
+    }
 
     match /reviews/{reviewId} {
       allow create: if isClient()
-        && request.resource.data.keys().hasOnly(['clientId', 'tableNumber', 'kind', 'rating', 'message', 'status', 'adminResponse', 'solution', 'createdAt'])
+        && request.resource.data.keys().hasOnly([
+          'clientId', 'tableNumber', 'kind', 'rating', 'message', 'status',
+          'adminResponse', 'solution', 'createdAt'
+        ])
         && request.resource.data.clientId == request.auth.uid
         && request.resource.data.tableNumber is string
+        && request.resource.data.tableNumber.size() <= 12
         && request.resource.data.kind in ['comentario', 'sugerencia', 'queja']
-        && request.resource.data.rating is number
+        && request.resource.data.rating is int
         && request.resource.data.rating >= 1
         && request.resource.data.rating <= 5
         && request.resource.data.message is string
@@ -281,77 +242,70 @@ service cloud.firestore {
         && request.resource.data.solution == null
         && request.resource.data.createdAt == request.time;
 
-      allow read: if isAdminLevel() && isActiveStaff();
-
-      allow update: if isAdminLevel() && isActiveStaff()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'adminResponse', 'solution', 'updatedAt'])
+      allow read: if isAdminLevel();
+      allow update: if isAdminLevel()
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['status', 'adminResponse', 'solution', 'updatedAt'])
         && request.resource.data.status in ['pendiente', 'en_revision', 'resuelto'];
-
-      allow delete: if isAdminLevel() && isActiveStaff();
+      allow delete: if isAdminLevel();
     }
-
-    // ============================================================
-    // ASISTENCIA — /attendance/{recordId}
-    // ============================================================
-    // Cada trabajador registra su propia entrada/salida.
-    // Los timestamps DEBEN ser el tiempo del servidor (no editables).
-    // Los registros históricos no pueden modificarse ni borrarse.
 
     match /attendance/{recordId} {
       allow read: if (isAdminLevel() && isActiveStaff())
-                   || (isStaff() && resource.data.employeeId == request.auth.uid);
-
-      allow create: if isStaff()
-        && isActiveStaff()
-        && request.resource.data.keys().hasOnly(['employeeId', 'employeeName', 'date', 'checkInAt', 'checkOutAt'])
+        || (isStaff() && resource.data.employeeId == request.auth.uid);
+      allow create: if isActiveStaff()
+        && request.resource.data.keys().hasOnly([
+          'employeeId', 'employeeName', 'date', 'checkInAt', 'checkOutAt'
+        ])
         && request.resource.data.employeeId == request.auth.uid
         && request.resource.data.employeeName is string
         && request.resource.data.date is string
         && request.resource.data.date.size() == 10
         && request.resource.data.checkInAt == request.time
         && request.resource.data.checkOutAt == null;
-
-      // Solo marcar salida sobre un registro propio abierto.
-      allow update: if (isStaff()
-          && isActiveStaff()
-          && resource.data.employeeId == request.auth.uid
-          && resource.data.checkOutAt == null
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['checkOutAt'])
-          && request.resource.data.checkOutAt == request.time)
-        || (isAdminLevel() && isActiveStaff());
-
-      allow delete: if isAdminLevel() && isActiveStaff();
+      allow update: if isActiveStaff()
+        && resource.data.employeeId == request.auth.uid
+        && resource.data.checkOutAt == null
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['checkOutAt'])
+        && request.resource.data.checkOutAt == request.time;
+      allow delete: if isAdminLevel();
     }
-
-    // ============================================================
-    // GASTOS E INSUMOS — /expenses/{expenseId}
-    // ============================================================
 
     match /expenses/{expenseId} {
-      allow read, write: if isAdminLevel() && isActiveStaff();
+      allow read: if isAdminLevel();
+      allow create: if isAdminLevel()
+        && request.resource.data.keys().hasOnly([
+          'date', 'description', 'supplier', 'ingredient', 'quantity',
+          'unitCost', 'total', 'category', 'createdAt'
+        ])
+        && request.resource.data.date is string
+        && request.resource.data.date.size() == 10
+        && request.resource.data.description is string
+        && request.resource.data.description.size() <= 500
+        && request.resource.data.supplier is string
+        && request.resource.data.supplier.size() <= 120
+        && request.resource.data.ingredient is string
+        && request.resource.data.ingredient.size() >= 1
+        && request.resource.data.ingredient.size() <= 120
+        && request.resource.data.quantity is string
+        && request.resource.data.quantity.size() <= 60
+        && request.resource.data.unitCost is number
+        && request.resource.data.unitCost >= 0
+        && request.resource.data.total is number
+        && request.resource.data.total > 0
+        && request.resource.data.category in ['ingredientes', 'bebidas', 'insumos', 'servicios', 'otros']
+        && request.resource.data.createdAt == request.time;
+      allow delete: if isAdminLevel();
     }
-
-    // ============================================================
-    // OBSERVACIONES DE EMPLEADOS — /employee_notes/{noteId}
-    // ============================================================
 
     match /employee_notes/{noteId} {
-      allow read, write: if isAdminLevel() && isActiveStaff();
+      allow read, write: if isAdminLevel();
     }
-
-    // ============================================================
-    // REGISTROS DE AUDITORÍA — /audit_logs/{logId}
-    // ============================================================
 
     match /audit_logs/{logId} {
-      allow read: if isAdminLevel() && isActiveStaff();
-      allow create: if false;
-      allow update, delete: if false;
+      allow read: if isAdminLevel();
+      allow create, update, delete: if false;
     }
-
-    // ============================================================
-    // DENEGACIÓN POR DEFECTO
-    // ============================================================
 
     match /{document=**} {
       allow read, write: if false;
