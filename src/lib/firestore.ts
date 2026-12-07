@@ -19,6 +19,7 @@ import {
   createPaymentOnServer,
   registerCashPaymentOnServer,
   verifyPaymentOnServer,
+  createEmployeeOnServer,
 } from './backend'
 import type { Auth } from 'firebase/auth'
 import type {
@@ -586,14 +587,12 @@ export async function updateEmployeeStatus(uid: string, status: Employee['status
   await updateDoc(doc(db, 'employees', uid), { status })
 }
 
-export async function createEmployeeRecord(fullName: string, email: string, role: Employee['role']): Promise<void> {
-  await addDoc(collection(db, 'employees_pending'), {
-    fullName,
-    email,
-    role,
-    status: 'active',
-    createdAt: serverTimestamp(),
-  })
+export async function createEmployeeRecord(
+  fullName: string,
+  email: string,
+  role: Exclude<Employee['role'], 'owner'>,
+): Promise<{ email: string; passwordResetLink: string }> {
+  return await createEmployeeOnServer(fullName, email, role)
 }
 
 /**
