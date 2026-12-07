@@ -26,6 +26,9 @@ import {
   registerCashPaymentOnServer,
   verifyPaymentOnServer,
   createEmployeeOnServer,
+  createTableOnServer,
+  rotateTableQrTokenOnServer,
+  createServiceRequestOnServer,
 } from './backend'
 import type { Auth } from 'firebase/auth'
 import type {
@@ -248,13 +251,12 @@ export function subscribeTables(onData: (tables: TableInfo[]) => void, onError?:
     })
 }
 
-export async function createTable(number: string, seats: number): Promise<void> {
-  await addDoc(collection(db, 'tables'), {
-    number,
-    seats,
-    status: 'free',
-    createdAt: serverTimestamp(),
-  })
+export async function createTable(number: string, seats: number) {
+  return await createTableOnServer(number, seats)
+}
+
+export async function rotateTableQrToken(tableId: string) {
+  return await rotateTableQrTokenOnServer(tableId)
 }
 
 export async function updateTableStatus(id: string, status: TableInfo['status']): Promise<void> {
@@ -307,11 +309,12 @@ export function subscribeClientOrders(onData: (orders: Order[]) => void, onError
  * ítem exista, esté disponible y tenga cantidad válida. El importe
  * real lo calcula caja al cobrar, leyendo los productos de Firestore.
  */
-export async function createOrder(tableId: string, items: OrderItem[], notes: string): Promise<string> {
+export async function createOrder(tableId: string, tableToken: string, items: OrderItem[], notes: string): Promise<string> {
   if (items.length === 0) throw new Error('El pedido está vacío.')
   try {
     const result = await createOrderOnServer(
       tableId,
+      tableToken,
       items.map((item) => ({
         productId: item.productId,
         quantity: item.quantity,
@@ -394,20 +397,13 @@ export function subscribeClientServiceRequests(
   return listenServiceRequests(q, onData, onError)
 }
 
-export async function createServiceRequest(tableId: string, tableNumber: string, request: string, comment: string): Promise<void> {
-  const uid = auth.currentUser?.uid
-  if (!uid) throw new Error('No hay usuario autenticado.')
-  await addDoc(collection(db, 'service_requests'), {
-    tableId,
-    tableNumber,
-    clientId: uid,
-    request,
-    comment,
-    status: 'pending',
-    attendedBy: null,
-    attendedAt: null,
-    createdAt: serverTimestamp(),
-  })
+export async function createServiceRequest(
+  tableId: string,
+  tableToken: string,
+  request: string,
+  comment: string,
+): Promise<void> {
+  await createServiceRequestOnServer(tableId, tableToken, request, comment)
 }
 
 export async function updateServiceRequestStatus(id: string, status: ServiceRequest['status']): Promise<void> {
