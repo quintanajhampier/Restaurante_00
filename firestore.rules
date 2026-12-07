@@ -162,6 +162,8 @@ service cloud.firestore {
 
     match /tables/{tableId} {
       allow read: if isClient() || isActiveStaff();
+      allow create: if false;
+      /* Tables are provisioned by Cloud Functions, which store only a hash of the private QR token. */
       allow create: if isAdminLevel()
         && request.resource.data.keys().hasOnly(['number', 'seats', 'status', 'createdAt'])
         && request.resource.data.number is string
@@ -182,6 +184,8 @@ service cloud.firestore {
       allow read: if (isClient() && resource.data.clientId == request.auth.uid)
         || isActiveStaff();
 
+      allow create: if false;
+      /* Client service requests must carry a table QR token and are created by a callable function. */
       allow create: if isClient()
         && request.resource.data.keys().hasOnly([
           'tableId', 'tableNumber', 'clientId', 'request', 'comment',
