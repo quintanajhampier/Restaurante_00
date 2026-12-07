@@ -13,6 +13,10 @@ import {
   getDoc,
   serverTimestamp,
   type Unsubscribe,
+  type DocumentData,
+  type Query,
+  type QueryDocumentSnapshot,
+  type QuerySnapshot,
 } from 'firebase/firestore'
 import { db as dbNullable, auth as authNullable } from './firebase'
 import type { Firestore } from 'firebase/firestore'
@@ -34,20 +38,44 @@ import type {
 const db = dbNullable as Firestore
 const auth = authNullable as Auth
 
-function orderFromDoc(d: { id: string; data(): Record<string, unknown> }): Order {
+function timestampToMillis(value: unknown): number | null {
+  if (!value || typeof value !== 'object' || !('toMillis' in value)) return null
+  const toMillis = (value as { toMillis?: unknown }).toMillis
+  return typeof toMillis === 'function' ? (toMillis as () => number)() : null
+}
+
+function orderFromDoc(d: QueryDocumentSnapshot<DocumentData>): Order {
   const data = d.data()
+  const rawItems = Array.isArray(data.items) ? data.items : []
+  const items: OrderItem[] = rawItems.flatMap((raw: unknown) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return []
+    const item = raw as Record<string, unknown>
+    if (typeof item.productId !== 'string' || !Number.isInteger(item.quantity) || (item.quantity as number) < 1) return []
+    return [{
+      productId: item.productId,
+      name: typeof item.name === 'string' ? item.name : 'Producto',
+      price: typeof item.price === 'number' && Number.isFinite(item.price) ? item.price : 0,
+      quantity: item.quantity as number,
+      note: typeof item.note === 'string' ? item.note : '',
+    }]
+  })
+  const validStatuses: Order['status'][] = [
+    'pending_review', 'accepted', 'preparing', 'ready', 'delivered',
+    'pending_payment', 'paid', 'cancelled',
+  ]
+  const createdAt = timestampToMillis(data.createdAt)
   return {
     id: d.id,
-    tableId: data.tableId ?? '',
-    clientId: data.clientId ?? '',
-    items: data.items ?? [],
-    totalAmount: data.totalAmount ?? 0,
-    status: data.status ?? 'pending_review',
-    notes: data.notes ?? '',
-    createdAt: data.createdAt?.toMillis?.() ?? 0,
-    acceptedAt: data.acceptedAt?.toMillis?.() ?? null,
-    preparedAt: data.preparedAt?.toMillis?.() ?? null,
-    deliveredAt: data.deliveredAt?.toMillis?.() ?? null,
+    tableId: typeof data.tableId === 'string' ? data.tableId : '',
+    clientId: typeof data.clientId === 'string' ? data.clientId : '',
+    items,
+    totalAmount: typeof data.totalAmount === 'number' && Number.isFinite(data.totalAmount) ? data.totalAmount : 0,
+    status: validStatuses.includes(data.status) ? data.status : 'pending_review',
+    notes: typeof data.notes === 'string' ? data.notes : '',
+    createdAt: createdAt ?? 0,
+    acceptedAt: timestampToMillis(data.acceptedAt),
+    preparedAt: timestampToMillis(data.preparedAt),
+    deliveredAt: timestampToMillis(data.deliveredAt),
   }
 }
 
@@ -74,8 +102,8 @@ function paymentError(err: unknown): Error {
 }
 
 function mapSnapshot<T>(
-  snap: { forEach: (cb: (d: { id: string; data(): Record<string, unknown> }) => void) => void },
-  map: (d: { id: string; data(): Record<string, unknown> }) => T,
+  snap: QuerySnapshot<DocumentData>,
+  map: (d: QueryDocumentSnapshot<DocumentData>) => T,
 ): T[] {
   const out: T[] = []
   snap.forEach((d) => out.push(map(d)))
@@ -317,7 +345,7 @@ export async function updateOrderStatus(id: string, status: Order['status']): Pr
 // SOLICITUDES DE ATENCIÓN
 // ------------------------------------------------------------------
 
-function serviceRequestFromDoc(d: { id: string; data(): Record<string, unknown> }): ServiceRequest {
+function serviceRequestFromDoc(d: QueryDocumentSnapshot<DocumentData>): ServiceRequest {
   const data = d.data()
   return {
     id: d.id,
@@ -336,7 +364,7 @@ function serviceRequestFromDoc(d: { id: string; data(): Record<string, unknown> 
 }
 
 function listenServiceRequests(
-  source: ReturnType<typeof collection> | ReturnType<typeof query>,
+  source: Query<DocumentData>,
   onData: (reqs: ServiceRequest[]) => void,
   onError?: (msg: string) => void,
 ): Unsubscribe {
