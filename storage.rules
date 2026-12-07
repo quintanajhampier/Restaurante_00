@@ -1,64 +1,63 @@
 rules_version = '2';
 
-service cloud.storage {
+service firebase.storage {
   match /b/{bucket}/o {
-
-    // Verifica si el usuario es staff autenticado
     function isStaff() {
-      return request.auth != null && !request.auth.token.firebase.sign_in_provider.contains('anonymous');
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider != 'anonymous';
     }
 
     function isClient() {
-      return request.auth != null && request.auth.token.firebase.sign_in_provider.contains('anonymous');
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider == 'anonymous';
     }
 
-    function getRole() {
-      return get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.role;
-    }
-
-    function isAdminLevel() {
+    function employeeExists() {
       return isStaff()
-        && exists(/databases/$(database)/documents/employees/$(request.auth.uid))
-        && getRole() in ['owner', 'admin'];
+        && firestore.exists(/databases/(default)/documents/employees/$(request.auth.uid));
     }
 
     function isActiveStaff() {
-      return isStaff()
-        && exists(/databases/$(database)/documents/employees/$(request.auth.uid))
-        && get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.status == 'active';
+      return employeeExists()
+        && firestore.get(/databases/(default)/documents/employees/$(request.auth.uid)).data.status == 'active';
     }
 
-    // ============================================================
-    // IMÁGENES DE PRODUCTOS — /products/{filename}
-    // ============================================================
-    // Público: lectura de imágenes de productos
-    // Admin: escritura/eliminación
+    function isAdminLevel() {
+      return isActiveStaff()
+        && firestore.get(/databases/(default)/documents/employees/$(request.auth.uid)).data.role in ['owner', 'admin'];
+    }
+
+    function isCashierLevel() {
+      return isActiveStaff()
+        && firestore.get(/databases/(default)/documents/employees/$(request.auth.uid)).data.role in ['owner', 'admin', 'cashier'];
+    }
 
     match /products/{filename} {
       allow read: if true;
-      allow write, delete: if isAdminLevel() && isActiveStaff()
+      allow create, update: if isAdminLevel()
+        && request.resource != null
         && request.resource.contentType.matches('image/(jpeg|jpg|png|webp)')
-        && request.resource.size < 5 * 1024 * 1024; // 5MB máximo
+        && request.resource.size <= 5 * 1024 * 1024;
+      allow delete: if isAdminLevel();
     }
 
-    // ============================================================
-    // CONSTANCIAS DE PAGO — /payment_proofs/{filename}
-    // ============================================================
-    // Cliente: puede subir su propia constancia
-    // Caja/Admin: pueden leer
-    // Nadie puede eliminar desde el cliente
-
-    match /payment_proofs/{filename} {
-      allow read: if isActiveStaff();
-      allow write: if isClient()
+    match /payment_proofs/{uid}/{paymentId} {
+      allow read: if isCashierLevel()
+        || (isClient()
+          && request.auth.uid == uid
+          && firestore.exists(/databases/(default)/documents/payments/$(paymentId))
+          && firestore.get(/databases/(default)/documents/payments/$(paymentId)).data.clientId == request.auth.uid);
+      allow create: if isClient()
+        && request.auth.uid == uid
+        && firestore.exists(/databases/(default)/documents/payments/$(paymentId))
+        && firestore.get(/databases/(default)/documents/payments/$(paymentId)).data.clientId == request.auth.uid
+        && request.resource != null
         && request.resource.contentType.matches('image/(jpeg|jpg|png|webp)')
-        && request.resource.size < 5 * 1024 * 1024;
-      allow delete: if isAdminLevel() && isActiveStaff();
+        && request.resource.size <= 5 * 1024 * 1024;
+      allow update: if false;
+      allow delete: if isAdminLevel();
     }
 
-    // ============================================================
-    // DENEGACIÓN POR DEFECTO
-    // ============================================================
     match /{allPaths=**} {
       allow read, write: if false;
     }
