@@ -4,7 +4,7 @@ import { Icon } from './Icon'
 import { ROLE_LABELS, PANEL_LABELS, PANEL_ICONS } from '../types'
 import type { Role, PanelType } from '../types'
 
-const OWNER_PANELS: PanelType[] = ['admin', 'kitchen', 'cashier', 'waiter', 'client']
+const OWNER_PANELS: PanelType[] = ['admin', 'kitchen', 'cashier', 'waiter']
 
 export function LogoutButton({ role }: { role: Role }) {
   const { logout, user, setActivePanel } = useAuth()
