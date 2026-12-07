@@ -224,21 +224,8 @@ service cloud.firestore {
     match /attendance/{recordId} {
       allow read: if (isAdminLevel() && isActiveStaff())
         || (isStaff() && resource.data.employeeId == request.auth.uid);
-      allow create: if isActiveStaff()
-        && request.resource.data.keys().hasOnly([
-          'employeeId', 'employeeName', 'date', 'checkInAt', 'checkOutAt'
-        ])
-        && request.resource.data.employeeId == request.auth.uid
-        && request.resource.data.employeeName is string
-        && request.resource.data.date is string
-        && request.resource.data.date.size() == 10
-        && request.resource.data.checkInAt == request.time
-        && request.resource.data.checkOutAt == null;
-      allow update: if isActiveStaff()
-        && resource.data.employeeId == request.auth.uid
-        && resource.data.checkOutAt == null
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['checkOutAt'])
-        && request.resource.data.checkOutAt == request.time;
+      // All check-in/check-out writes are performed by trusted Cloud Functions.
+      allow create, update: if false;
       allow delete: if isAdminLevel();
     }
 
