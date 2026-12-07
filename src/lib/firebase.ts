@@ -5,7 +5,7 @@ import { getStorage, type FirebaseStorage } from 'firebase/storage'
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || 'AIzaSyBH_ffqzlTDtPZod8iJFQhPilvPyAzdr1M',
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '://firebaseapp.com',
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || 'restaurante-00.firebaseapp.com',
   projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || 'restaurante-00',
   storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || 'restaurante-00.firebasestorage.app',
   messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '907617370680',
