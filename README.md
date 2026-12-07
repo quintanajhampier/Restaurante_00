@@ -14,7 +14,7 @@ El sistema es para un restaurante; no es multitenant.
 
 ## Requisitos
 
-- Node.js 20 o superior.
+- Node.js 22 o superior.
 - npm.
 - Firebase CLI actualizado.
 - Un proyecto Firebase configurado con Authentication, Firestore, Functions y (solo si se usa) Cloud Storage.
