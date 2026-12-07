@@ -11,7 +11,7 @@ import { doc, getDoc, type Firestore } from 'firebase/firestore'
 import type { Auth } from 'firebase/auth'
 import { auth as authNullable, db as dbNullable, firebaseInitError } from './firebase'
 import type { AuthUser, Role, StaffRole, PanelType } from '../types'
-import { roleCanAccessPanel } from '../types'
+import { roleCanAccessPanel, STAFF_ROLES } from '../types'
 
 // La app solo usa estas instancias cuando Firebase está inicializado;
 // con configuración faltante se muestra la pantalla de error y no se llega aquí.
@@ -35,7 +35,7 @@ async function fetchUserRole(uid: string): Promise<Role | null> {
   const employeeDoc = await getDoc(doc(db, 'employees', uid))
   if (employeeDoc.exists()) {
     const data = employeeDoc.data()
-    if (data.role && data.status === 'active') {
+    if (typeof data.role === 'string' && STAFF_ROLES.includes(data.role as StaffRole) && data.status === 'active') {
       return data.role as StaffRole
     }
     return null
