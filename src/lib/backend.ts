@@ -54,3 +54,22 @@ export function createEmployeeOnServer(
 ): Promise<{ email: string; passwordResetLink: string }> {
   return call('createEmployee', { fullName, email, role })
 }
+
+export type TableQrResult = { tableId: string; number: string; token: string }
+
+export function createTableOnServer(number: string, seats: number): Promise<TableQrResult> {
+  return call('createTable', { number, seats })
+}
+
+export function rotateTableQrTokenOnServer(tableId: string): Promise<TableQrResult> {
+  return call('rotateTableQrToken', { tableId })
+}
+
+export function createServiceRequestOnServer(
+  tableId: string,
+  tableToken: string,
+  request: string,
+  comment: string,
+): Promise<{ requestId: string }> {
+  return call('createServiceRequest', { tableId, tableToken, request, comment })
+}
