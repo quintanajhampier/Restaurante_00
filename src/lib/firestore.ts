@@ -29,6 +29,7 @@ import {
   createTableOnServer,
   rotateTableQrTokenOnServer,
   createServiceRequestOnServer,
+  updateOrderStatusOnServer,
   checkInOnServer,
   checkOutOnServer,
 } from './backend'
@@ -334,13 +335,12 @@ export async function createOrder(tableId: string, tableToken: string, items: Or
  * Transición de estado validada. Cada rol solo puede ejecutar
  * sus propias transiciones (las reglas también lo fuerzan).
  */
-export async function updateOrderStatus(id: string, status: Order['status']): Promise<void> {
-  const update: Record<string, unknown> = { status }
-  if (status === 'accepted') update.acceptedAt = serverTimestamp()
-  if (status === 'ready') update.preparedAt = serverTimestamp()
-  if (status === 'delivered') update.deliveredAt = serverTimestamp()
+export async function updateOrderStatus(
+  id: string,
+  status: 'accepted' | 'preparing' | 'ready' | 'delivered',
+): Promise<void> {
   try {
-    await updateDoc(doc(db, 'orders', id), update)
+    await updateOrderStatusOnServer(id, status)
   } catch (err) {
     throw orderError(err)
   }
