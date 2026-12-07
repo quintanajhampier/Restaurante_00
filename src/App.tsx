@@ -287,7 +287,7 @@ function ProductsView() {
       <div className="data-row data-head"><span>PRODUCTO</span><span>CATEGORÍA</span><span>PRECIO</span><span>DISPONIBILIDAD</span><span></span><span></span></div>
       {filtered.length === 0 ? <div className="empty-state"><p>No hay productos para mostrar.</p></div> :
       filtered.map((p) => <div className="data-row" key={p.id}>
-        <span className="product-cell"><img src={p.imageUrl || '/assets/chaufa.png'}/><span><strong>{p.name}</strong><small>{p.description}</small></span></span>
+        <span className="product-cell"><img src={p.imageUrl || '/assets/chaufa.png'} alt={p.name} loading="lazy"/><span><strong>{p.name}</strong><small>{p.description}</small></span></span>
         <span>{categories.find((c) => c.id === p.category)?.name || 'Sin categoría'}</span>
         <strong>S/ {p.price.toFixed(2)}</strong>
         <span><i className={`toggle ${p.isAvailable ? 'on' : ''}`} /> {p.isAvailable ? 'Disponible' : 'Agotado'}</span>
@@ -388,7 +388,7 @@ function ProductForm({ product, categories, onClose }: { product: MenuItem | nul
       </div>
       <div className="form-modal-foot">
         <button className="secondary" onClick={onClose}>Cancelar</button>
-        <button className="primary" onClick={handleSave} disabled={saving}>{saving ? 'Guardando…' : 'Guardar'}</button>
+        <button className="primary" onClick={handleSave} disabled={saving || uploading}>{uploading ? 'Subiendo imagen…' : saving ? 'Guardando…' : 'Guardar'}</button>
       </div>
     </div>
   </div>
@@ -917,7 +917,7 @@ function AdminApp({ role }: { role: Role }) {
   return <div className="admin-shell">
     <aside className="sidebar"><Logo /><div className="restaurant-chip"><div>CM</div><span><small>RESTAURANTE</small><strong>Casa Misti</strong></span><b>⌄</b></div>
       <nav><p>GESTIÓN</p>{adminNav.map(([id, label, icon]) => <button className={view === id ? 'active' : ''} onClick={() => setView(id)} key={id}><Icon name={icon as IconName} /><span>{label}</span></button>)}</nav>
-      <div className="sidebar-bottom"><button><Icon name="settings" />Configuración</button><div className="help-card"><strong>Centro de ayuda</strong><span>¿Necesitas asistencia?</span><button>Contactar soporte</button></div></div>
+      <div className="sidebar-bottom"><div className="help-card"><strong>Operación del restaurante</strong><span>Los cambios se sincronizan entre los paneles conectados.</span></div></div>
     </aside>
     <main className="admin-main"><TopBar title={current?.[1] || 'Vista general'} subtitle={subtitle} />
       <div className="admin-content">{view === 'dashboard' ? <AdminDashboard /> : view === 'products' ? <ProductsView /> : view === 'tables' ? <TablesView /> : view === 'expenses' ? <ExpensesView /> : view === 'employees' ? <EmployeesView /> : view === 'reports' ? <ReportsView /> : view === 'reviews' ? <ReviewsView /> : null}</div>
@@ -1042,7 +1042,7 @@ function CashierApp({ role }: { role: Role }) {
   const history = payments.filter((p) => p.status === 'paid' || p.status === 'rejected').slice(0, 8)
 
   return <div className="ops-shell cashier-shell">
-    <header className="ops-header"><Logo /><div className="ops-title"><Icon name="cash" /><div><strong>Panel de caja</strong><span>Turno de caja 01</span></div></div><div className="ops-right"><div className="live"><i /> Sincronizado</div><button className="icon-button"><Icon name="bell" />{pendingYape.length > 0 && <b>{pendingYape.length}</b>}</button></div></header>
+    <header className="ops-header"><Logo /><div className="ops-title"><Icon name="cash" /><div><strong>Panel de caja</strong><span>Turno de caja 01</span></div></div><div className="ops-right"><div className="live"><i /> Sincronizado</div><button className="icon-button" aria-label="Ver pagos Yape pendientes" onClick={() => document.getElementById('pending-yape')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}><Icon name="bell" />{pendingYape.length > 0 && <b>{pendingYape.length}</b>}</button></div></header>
     <main className="cashier-main">
       <section className="accounts">
         <ErrorBanner message={listenerError} onClose={() => setListenerError(null)} />
@@ -1063,7 +1063,7 @@ function CashierApp({ role }: { role: Role }) {
         </div>
       })}
 
-      <div className="section-title" style={{ marginTop: 30 }}><div><p className="eyebrow">POR VERIFICAR</p><h1>Comprobantes Yape</h1></div></div>
+      <div id="pending-yape" className="section-title" style={{ marginTop: 30 }}><div><p className="eyebrow">POR VERIFICAR</p><h1>Comprobantes Yape</h1></div></div>
       {pendingYape.length === 0 ? <div className="empty-state"><p>No hay comprobantes pendientes.</p></div> :
       pendingYape.map((p) => {
         const order = orders.find((o) => o.id === p.orderId)
@@ -1146,7 +1146,7 @@ function WaiterApp({ role }: { role: Role }) {
   }
 
   return <div className="ops-shell waiter-shell">
-    <header className="ops-header"><Logo /><div className="ops-title"><Icon name="bell" /><div><strong>Atención de mesas</strong><span>Panel exclusivo para mozos · Salón principal</span></div></div><div className="ops-right"><div className="live"><i /> Solicitudes en vivo</div><button className="icon-button"><Icon name="bell" />{active.length + readyOrders.length > 0 && <b>{active.length + readyOrders.length}</b>}</button></div></header>
+    <header className="ops-header"><Logo /><div className="ops-title"><Icon name="bell" /><div><strong>Atención de mesas</strong><span>Panel exclusivo para mozos · Salón principal</span></div></div><div className="ops-right"><div className="live"><i /> Solicitudes en vivo</div><button className="icon-button" aria-label="Ver solicitudes y pedidos listos" onClick={() => document.getElementById('waiter-requests')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}><Icon name="bell" />{active.length + readyOrders.length > 0 && <b>{active.length + readyOrders.length}</b>}</button></div></header>
     <main className="waiter-main">
       <ErrorBanner message={error || actionError} onClose={() => { setError(null); setActionError(null) }} />
       <section className="waiter-heading"><div><p className="eyebrow">SERVICIO EN SALÓN</p><h1>Peticiones de clientes</h1><p>Recibe y atiende las solicitudes enviadas desde cada mesa.</p></div>
@@ -1163,7 +1163,7 @@ function WaiterApp({ role }: { role: Role }) {
           </article>
         })}
       </section>}
-      <div className="waiter-layout"><section className="request-feed"><div className="feed-head"><div><i /><h2>Solicitudes activas</h2><b>{active.length}</b></div><span>Actualizado ahora</span></div>
+      <div className="waiter-layout"><section id="waiter-requests" className="request-feed"><div className="feed-head"><div><i /><h2>Solicitudes activas</h2><b>{active.length}</b></div><span>Actualizado ahora</span></div>
         {loading ? <div className="loading-state"><div className="login-spinner" /><p>Cargando…</p></div> :
         active.length === 0 ? <div className="empty-requests"><div><Icon name="check" /></div><h3>Todo está atendido</h3><p>Las nuevas solicitudes aparecerán aquí en tiempo real.</p></div> :
         active.map((item) => <article className={`service-request ${item.status}`} key={item.id}>
@@ -1231,7 +1231,7 @@ function PayTab({ orders, tables, products }: { orders: Order[]; tables: TableIn
           <div className="attention-heading"><div className="attention-icon"><Icon name="wallet" /></div><div><span>PEDIDO #{paying.id.slice(-4)}</span><h2>¿Cómo pagas?</h2></div><button onClick={() => setPaying(null)}>×</button></div>
           <p className="attention-intro">Total a pagar: <strong>{fmt(orderTotal(paying))}</strong></p>
           <button className="client-pay" onClick={() => setMethod('cash')}><Icon name="cash" /><div><strong>Efectivo</strong><span>Paga directamente en caja</span></div><Icon name="arrow" /></button>
-          <button className="client-pay" onClick={() => setMethod('yape')}><b className="yape-dot">Y</b><div><strong>Yape</strong><span>Envía tu comprobante para verificar</span></div><Icon name="arrow" /></button>
+          <button className="client-pay" onClick={() => setMethod('yape')}><b className="yape-dot">Y</b><div><strong>Yape</strong><span>Registra el número de operación para verificar</span></div><Icon name="arrow" /></button>
         </> : <>
           <div className="attention-heading"><div className="attention-icon"><Icon name="check" /></div><div><span>CONFIRMAR PAGO</span><h2>{method === 'cash' ? 'Pago en efectivo' : 'Pago con Yape'}</h2></div><button onClick={() => setMethod(null)}>×</button></div>
           <p className="attention-intro">{method === 'cash' ? 'Confirma y acércate a caja para completar el pago. El cajero lo registrará al recibir tu dinero.' : 'Realiza el pago en Yape y registra el número de operación. Caja verificará el aviso; esta versión no almacena una imagen del comprobante.'}</p>
@@ -1251,7 +1251,7 @@ function DetailModal({ product, onAdd, onClose }: { product: MenuItem; onAdd: (p
   return <div className="modal-backdrop" onClick={onClose}>
     <div className="product-modal" onClick={(e) => e.stopPropagation()}>
       <button className="modal-close" onClick={onClose}>×</button>
-      <img src={product.imageUrl || '/assets/chaufa.png'} />
+      <img src={product.imageUrl || '/assets/chaufa.png'} alt={product.name} />
       <div>
         <h2>{product.name}</h2>
         <p>{product.description}</p>
@@ -1424,7 +1424,7 @@ function ClientApp({ role }: { role: Role }) {
   }
 
   return <div className="client-bg"><div className="phone-app">
-    <header className="client-header"><Logo /><button className="client-table"><span>MESA</span><strong>{selectedTableNumber}</strong></button></header>
+    <header className="client-header"><Logo /><div className="client-table"><span>MESA</span><strong>{selectedTableNumber}</strong></div></header>
     <div className="welcome"><div><p>Buenas,</p><h1>¿Qué se te antoja hoy?</h1></div><button aria-label="Solicitar atención" onClick={() => { setAttention(true); setAttentionSent(false) }} className="icon-button attention-bell"><Icon name="bell" /><span>Atención</span></button></div>
     {orderError && <div style={{ padding: '0 19px 10px' }}><ErrorBanner message={orderError} onClose={() => setOrderError(null)} /></div>}
     {tab === 'menu' && <>
@@ -1432,7 +1432,7 @@ function ClientApp({ role }: { role: Role }) {
       <div className="food-tabs"><button className={activeCat === 'all' ? 'active' : ''} onClick={() => setActiveCat('all')}>Todo</button>{categories.map((c) => <button key={c} className={activeCat === c ? 'active' : ''} onClick={() => setActiveCat(c)}>{c}</button>)}</div>
       {loading ? <div className="loading-state"><div className="login-spinner" /><p>Cargando menú…</p></div> :
       filteredProducts.length === 0 ? <div className="client-page"><p className="page-intro">No hay productos disponibles en este momento.</p></div> :
-      <div className="client-products">{filteredProducts.map((d) => <article onClick={() => setDetail(d)} key={d.id}><img src={d.imageUrl || '/assets/chaufa.png'} /><h3>{d.name}</h3><p>{d.description}</p><div><strong>S/ {d.price.toFixed(2)}</strong><button onClick={(e) => { e.stopPropagation(); addToCart(d) }}><Icon name="plus" /></button></div></article>)}</div>}
+      <div className="client-products">{filteredProducts.map((d) => <article onClick={() => setDetail(d)} key={d.id}><img src={d.imageUrl || '/assets/chaufa.png'} alt={d.name} loading="lazy"/><h3>{d.name}</h3><p>{d.description}</p><div><strong>S/ {d.price.toFixed(2)}</strong><button onClick={(e) => { e.stopPropagation(); addToCart(d) }}><Icon name="plus" /></button></div></article>)}</div>}
     </>}
     {tab === 'orders' && <div className="client-page"><p className="eyebrow">MESA {selectedTableNumber}</p><h1>Mis pedidos</h1>
       {orders.length === 0 ? <div className="empty-requests"><div><Icon name="bag" /></div><h3>Aún no tienes pedidos</h3><p>Cuando envíes un pedido, podrás seguir su estado aquí.</p></div> :
