@@ -497,6 +497,9 @@ export const registerCashPayment = onCall({ region: REGION }, async (request) =>
     const pendingSnap = pendingRef ? await tx.get(pendingRef) : null
     const createdSnap = await tx.get(createdRef)
     const tableSnap = tableRef ? await tx.get(tableRef) : null
+    const nextTableStatus = tableRef && typeof order?.tableId === 'string'
+      ? await tableStatusAfterOrderChange(tx, order.tableId, orderId)
+      : 'free'
 
     if (pendingSnap?.exists && pendingSnap.data()?.method === 'cash' && pendingSnap.data()?.status === 'pending') {
       paymentId = pendingSnap.id
