@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
+import * as QRCode from 'qrcode'
 import { Icon } from './components/Icon'
 import { LogoutButton } from './components/LogoutButton'
 import { useAuth } from './lib/auth'
@@ -10,7 +11,7 @@ import {
   subscribeProducts, subscribeAvailableProducts, subscribeCategories,
   subscribeTables, subscribeOrders, subscribeClientOrders, subscribeServiceRequests, subscribeClientServiceRequests,
   createProduct, updateProduct, deleteProduct, createCategory, deleteCategory,
-  createTable, updateTableStatus, deleteTable,
+  createTable, rotateTableQrToken, updateTableStatus, deleteTable,
   createOrder, updateOrderStatus,
   createServiceRequest, updateServiceRequestStatus,
   subscribePayments, verifyPayment, registerCashPayment, createPayment,
@@ -391,12 +392,44 @@ function ProductForm({ product, categories, onClose }: { product: MenuItem | nul
   </div>
 }
 
+function TableQrDialog({ title, url, onClose }: { title: string; url: string; onClose: () => void }) {
+  const [imageUrl, setImageUrl] = useState('')
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let active = true
+    QRCode.toDataURL(url, { width: 320, margin: 2, errorCorrectionLevel: 'H' })
+      .then((value) => { if (active) setImageUrl(value) })
+      .catch(() => { if (active) setError('No se pudo generar el código QR.') })
+    return () => { active = false }
+  }, [url])
+
+  return <div className="modal-backdrop" onClick={onClose}>
+    <div className="product-form-modal" onClick={(event) => event.stopPropagation()}>
+      <div className="form-modal-head"><h2>{title}</h2><button className="modal-close" onClick={onClose}><Icon name="close" size={18}/></button></div>
+      <div className="form-modal-body" style={{ textAlign: 'center' }}>
+        {imageUrl ? <img src={imageUrl} alt={title} style={{ width: 260, height: 260, objectFit: 'contain', margin: '0 auto' }} /> : <div className="loading-state"><div className="login-spinner"/><p>Generando QR seguro…</p></div>}
+        <p style={{ fontSize: 11, overflowWrap: 'anywhere' }}>Este código identifica la mesa y autoriza el envío de pedidos desde su enlace. Al renovarlo, el QR anterior deja de funcionar.</p>
+        {error && <div className="login-error">{error}</div>}
+      </div>
+      <div className="form-modal-foot">
+        <button className="secondary" onClick={onClose}>Cerrar</button>
+        <button className="secondary" onClick={() => { void navigator.clipboard.writeText(url).catch(() => setError('No se pudo copiar el enlace.')) }}>Copiar enlace</button>
+        {imageUrl && <a className="primary" href={imageUrl} download={title.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '.png'} style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', padding: '10px 14px', borderRadius: 8 }}>Descargar QR</a>}
+      </div>
+    </div>
+  </div>
+}
+
 function TablesView() {
   const [tables, setTables] = useState<TableInfo[]>([])
   const [loading, setLoading] = useState(true)
   const [showForm, setShowForm] = useState(false)
   const [newNumber, setNewNumber] = useState('')
   const [newSeats, setNewSeats] = useState(4)
+  const [qrDialog, setQrDialog] = useState<{ title: string; url: string } | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     const unsub = subscribeTables((items) => { setTables(items); setLoading(false) })
@@ -405,15 +438,39 @@ function TablesView() {
 
   const statusLabels: Record<TableInfo['status'], string> = { free: 'Disponible', busy: 'Ocupada', prep: 'En preparación', ready: 'Pedido listo', due: 'Cuenta pendiente' }
 
+  const makeQrUrl = (tableId: string, token: string) =>
+    `${window.location.origin}/?tableId=${encodeURIComponent(tableId)}&tableToken=${encodeURIComponent(token)}`
+
+  const handleQr = async (tableId: string, tableNumber: string) => {
+    if (!confirm('Al renovar este código, el QR anterior dejará de funcionar. ¿Continuar?')) return
+    setError(null)
+    try {
+      const result = await rotateTableQrToken(tableId)
+      setQrDialog({ title: `QR · Mesa ${tableNumber}`, url: makeQrUrl(result.tableId, result.token) })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo generar el QR de la mesa.')
+    }
+  }
+
   const handleCreate = async () => {
-    if (!newNumber.trim()) return
-    await createTable(newNumber.trim(), newSeats)
-    setNewNumber('')
-    setNewSeats(4)
-    setShowForm(false)
+    if (!newNumber.trim() || saving) return
+    setSaving(true)
+    setError(null)
+    try {
+      const result = await createTable(newNumber.trim(), newSeats)
+      setNewNumber('')
+      setNewSeats(4)
+      setShowForm(false)
+      setQrDialog({ title: `QR · Mesa ${result.number}`, url: makeQrUrl(result.tableId, result.token) })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo crear la mesa.')
+    } finally {
+      setSaving(false)
+    }
   }
 
   return <div className="module-view">
+    <ErrorBanner message={error} onClose={() => setError(null)} />
     <div className="module-toolbar">
       <div className="summary-pills">
         <span><i className="free"/>{tables.filter((t) => t.status === 'free').length} disponibles</span>
@@ -431,7 +488,7 @@ function TablesView() {
       <strong>{t.number}</strong>
       <span className={`status-badge ${t.status}`}><i/>{statusLabels[t.status]}</span>
       <div className="table-meta"><span>Asientos <b>{t.seats}</b></span></div>
-      <div className="fake-qr">{Array.from({ length: 25 }).map((_, i) => <i key={i} className={(i * 7) % 4 === 0 || [0, 1, 5, 6, 18, 19, 23, 24].includes(i) ? 'dark' : ''} />)}</div>
+      <button className="secondary" type="button" onClick={() => handleQr(t.id, t.number)}>Generar / renovar QR seguro</button>
       <select className="tile-action-select" value={t.status} onChange={(e) => updateTableStatus(t.id, e.target.value as TableInfo['status'])}>
         <option value="free">Disponible</option>
         <option value="busy">Ocupada</option>
@@ -447,9 +504,10 @@ function TablesView() {
           <label className="form-field"><span>Número de mesa</span><input value={newNumber} onChange={(e) => setNewNumber(e.target.value)} placeholder="Ej. 09"/></label>
           <label className="form-field"><span>Asientos</span><input type="number" min="1" max="20" value={newSeats} onChange={(e) => setNewSeats(parseInt(e.target.value) || 4)}/></label>
         </div>
-        <div className="form-modal-foot"><button className="secondary" onClick={() => setShowForm(false)}>Cancelar</button><button className="primary" onClick={handleCreate}>Crear mesa</button></div>
+        <div className="form-modal-foot"><button className="secondary" onClick={() => setShowForm(false)}>Cancelar</button><button className="primary" onClick={handleCreate} disabled={saving}>{saving ? 'Creando…' : 'Crear mesa'}</button></div>
       </div>
     </div>}
+    {qrDialog && <TableQrDialog title={qrDialog.title} url={qrDialog.url} onClose={() => setQrDialog(null)} />}
   </div>
 }
 
@@ -1214,6 +1272,7 @@ function ClientApp({ role }: { role: Role }) {
   const [orders, setOrders] = useState<Order[]>([])
   const [loading, setLoading] = useState(true)
   const [selectedTable, setSelectedTable] = useState<string>('')
+  const [tableToken, setTableToken] = useState<string>('')
   const [cart, setCart] = useState<OrderItem[]>([])
   const [detail, setDetail] = useState<MenuItem | null>(null)
   const [sent, setSent] = useState(false)
@@ -1235,6 +1294,16 @@ function ClientApp({ role }: { role: Role }) {
   const [reviewError, setReviewError] = useState<string | null>(null)
   // Sincronizar estado de solicitudes con la mesa seleccionada
   const [myRequests, setMyRequests] = useState<ServiceRequest[]>([])
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    const tableId = params.get('tableId')
+    const token = params.get('tableToken')
+    if (tableId && token) {
+      setSelectedTable(tableId)
+      setTableToken(token)
+    }
+  }, [])
 
   useEffect(() => {
     const unsubP = subscribeAvailableProducts((items) => { setProducts(items); setLoading(false) }, setOrderError)
@@ -1284,7 +1353,7 @@ function ClientApp({ role }: { role: Role }) {
     setSendingOrder(true)
     setOrderError(null)
     try {
-      await createOrder(selectedTable, cart, orderNote.trim())
+      await createOrder(selectedTable, tableToken, cart, orderNote.trim())
       setCart([])
       setOrderNote('')
       setSent(false)
@@ -1300,7 +1369,7 @@ function ClientApp({ role }: { role: Role }) {
     if (!attentionOption && !attentionText.trim()) return
     const table = tables.find((t) => t.id === selectedTable)
     try {
-      await createServiceRequest(selectedTable, table?.number ?? '', attentionOption || 'Solicitud especial', attentionText.trim())
+      await createServiceRequest(selectedTable, tableToken, attentionOption || 'Solicitud especial', attentionText.trim())
       setAttentionOption('')
       setAttentionText('')
       setAttentionSent(true)
@@ -1339,18 +1408,14 @@ function ClientApp({ role }: { role: Role }) {
   const categories = [...new Set(products.map((p) => p.category))].filter(Boolean)
   const selectedTableNumber = tables.find((t) => t.id === selectedTable)?.number ?? '?'
 
-  if (!selectedTable && tables.length > 0) {
+  if (!selectedTable || !tableToken) {
     return <div className="client-bg"><div className="phone-app">
       <header className="client-header"><Logo /></header>
       <div className="client-page">
-        <p className="eyebrow">BIENVENIDO</p>
-        <h1>Selecciona tu mesa</h1>
-        <p className="page-intro">Escanea el QR de tu mesa o elige el número para empezar a pedir.</p>
-        <div className="table-selector">
-          {tables.map((t) => <button key={t.id} className="table-select-btn" onClick={() => setSelectedTable(t.id)}>
-            <strong>{t.number}</strong><span>{t.seats} asientos</span>
-          </button>)}
-        </div>
+        <p className="eyebrow">ACCESO POR MESA</p>
+        <h1>Escanea el QR de tu mesa</h1>
+        <p className="page-intro">Para evitar pedidos en una mesa equivocada, el menú requiere el código QR colocado en la mesa. No selecciones otra mesa manualmente.</p>
+        <div className="empty-requests"><div><Icon name="table" /></div><h3>Usa el QR del restaurante</h3><p>Abre la cámara de tu celular y escanea el código de esta mesa para empezar a pedir.</p></div>
       </div>
       <LogoutButton role={role} />
     </div></div>
