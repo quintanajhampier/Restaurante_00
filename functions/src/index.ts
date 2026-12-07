@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from 'node:crypto'
 import { initializeApp } from 'firebase-admin/app'
 import { getAuth, type UserRecord } from 'firebase-admin/auth'
 import { FieldValue, getFirestore, type Transaction } from 'firebase-admin/firestore'
@@ -62,6 +63,22 @@ function moneyToCents(value: unknown): number {
 
 function centsToMoney(value: number): number {
   return Number((value / 100).toFixed(2))
+}
+
+function hashTableToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex')
+}
+
+async function requireValidTableToken(tableId: string, token: string): Promise<FirebaseFirestore.DocumentSnapshot> {
+  if (!token || token.length < 32 || token.length > 160) {
+    throw new HttpsError('permission-denied', 'Escanea el código QR válido de tu mesa.')
+  }
+  const tableSnap = await db.collection('tables').doc(tableId).get()
+  const expectedHash = tableSnap.data()?.qrTokenHash
+  if (!tableSnap.exists || typeof expectedHash !== 'string' || hashTableToken(token) !== expectedHash) {
+    throw new HttpsError('permission-denied', 'El código QR no es válido o fue renovado. Escanea el QR actualizado de tu mesa.')
+  }
+  return tableSnap
 }
 
 async function priceOrderSnapshot(
@@ -135,19 +152,87 @@ async function writeAudit(
  * El servidor valida los productos y fija nombre/precio en una instantánea.
  * El cliente nunca decide el importe que se guardará en el pedido.
  */
+
+
+/** Crea una mesa y entrega un secreto QR aleatorio; solo se guarda su hash. */
+export const createTable = onCall({ region: REGION }, async (request) => {
+  const { uid } = await requireStaff(request, ['owner', 'admin'])
+  const data = asRecord(request.data)
+  const number = typeof data.number === 'string' ? data.number.trim() : ''
+  const seats = data.seats
+  if (!number || number.length > 12 || !Number.isInteger(seats) || (seats as number) < 1 || (seats as number) > 20) {
+    throw new HttpsError('invalid-argument', 'Número de mesa o cantidad de asientos inválidos.')
+  }
+  const duplicate = await db.collection('tables').where('number', '==', number).limit(1).get()
+  if (!duplicate.empty) throw new HttpsError('already-exists', 'Ya existe una mesa con ese número.')
+
+  const token = randomBytes(32).toString('base64url')
+  const tableRef = db.collection('tables').doc()
+  await tableRef.create({
+    number,
+    seats,
+    status: 'free',
+    qrTokenHash: hashTableToken(token),
+    createdAt: FieldValue.serverTimestamp(),
+  })
+  await writeAudit(uid, 'table.created', 'table', tableRef.id, { number })
+  return { tableId: tableRef.id, number, token }
+})
+
+/** Rotar el token invalida inmediatamente el QR anterior. */
+export const rotateTableQrToken = onCall({ region: REGION }, async (request) => {
+  const { uid } = await requireStaff(request, ['owner', 'admin'])
+  const data = asRecord(request.data)
+  const tableId = typeof data.tableId === 'string' ? data.tableId.trim() : ''
+  if (!tableId) throw new HttpsError('invalid-argument', 'Mesa inválida.')
+  const tableRef = db.collection('tables').doc(tableId)
+  const tableSnap = await tableRef.get()
+  if (!tableSnap.exists) throw new HttpsError('not-found', 'La mesa no existe.')
+  const token = randomBytes(32).toString('base64url')
+  await tableRef.update({ qrTokenHash: hashTableToken(token), qrUpdatedAt: FieldValue.serverTimestamp() })
+  await writeAudit(uid, 'table.qr.rotated', 'table', tableId, {})
+  return { tableId, number: String(tableSnap.data()?.number ?? ''), token }
+})
+
+export const createServiceRequest = onCall({ region: REGION }, async (request) => {
+  const uid = requireClient(request)
+  const data = asRecord(request.data)
+  const tableId = typeof data.tableId === 'string' ? data.tableId.trim() : ''
+  const tableToken = typeof data.tableToken === 'string' ? data.tableToken : ''
+  const requestText = typeof data.request === 'string' ? data.request.trim() : ''
+  const comment = typeof data.comment === 'string' ? data.comment.trim() : ''
+  if (!tableId || requestText.length < 1 || requestText.length > 100 || comment.length > 300) {
+    throw new HttpsError('invalid-argument', 'La solicitud contiene datos inválidos.')
+  }
+  const tableSnap = await requireValidTableToken(tableId, tableToken)
+  const requestRef = db.collection('service_requests').doc()
+  await requestRef.create({
+    tableId,
+    tableNumber: String(tableSnap.data()?.number ?? ''),
+    clientId: uid,
+    request: requestText,
+    comment,
+    status: 'pending',
+    attendedBy: null,
+    attendedAt: null,
+    createdAt: FieldValue.serverTimestamp(),
+  })
+  return { requestId: requestRef.id }
+})
+
 export const createOrder = onCall({ region: REGION }, async (request) => {
   const uid = requireClient(request)
   const data = asRecord(request.data)
   const tableId = typeof data.tableId === 'string' ? data.tableId.trim() : ''
   const notes = typeof data.notes === 'string' ? data.notes.trim() : ''
+  const tableToken = typeof data.tableToken === 'string' ? data.tableToken : ''
   if (!tableId || tableId.length > 128) throw new HttpsError('invalid-argument', 'Selecciona una mesa válida.')
   if (notes.length > 500) throw new HttpsError('invalid-argument', 'La nota del pedido es demasiado larga.')
   if (!Array.isArray(data.items) || data.items.length < 1 || data.items.length > MAX_ORDER_LINES) {
     throw new HttpsError('invalid-argument', 'El pedido debe tener entre 1 y 10 productos diferentes.')
   }
 
-  const tableSnap = await db.collection('tables').doc(tableId).get()
-  if (!tableSnap.exists) throw new HttpsError('failed-precondition', 'La mesa seleccionada ya no existe.')
+  const tableSnap = await requireValidTableToken(tableId, tableToken)
 
   const normalizedItems: Array<{ productId: string; name: string; price: number; quantity: number; note: string }> = []
   const productIds = new Set<string>()
