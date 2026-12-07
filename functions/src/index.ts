@@ -1,4 +1,5 @@
 import { initializeApp } from 'firebase-admin/app'
+import { getAuth } from 'firebase-admin/auth'
 import { FieldValue, getFirestore } from 'firebase-admin/firestore'
 import { HttpsError, onCall, type CallableRequest } from 'firebase-functions/v2/https'
 
@@ -18,7 +19,7 @@ function requireUid(request: CallableRequest<unknown>): string {
   return uid
 }
 
-function requireClient(request: Parameters<Parameters<typeof onCall>[1]>[0]): string {
+function requireClient(request: CallableRequest<unknown>): string {
   const uid = requireUid(request)
   const provider = (request.auth?.token.firebase as { sign_in_provider?: string } | undefined)?.sign_in_provider
   if (provider !== 'anonymous') {
@@ -70,14 +71,19 @@ async function writeAudit(
   entityId: string,
   details: Record<string, unknown>,
 ): Promise<void> {
-  await db.collection('audit_logs').add({
-    actorUid,
-    action,
-    entityType,
-    entityId,
-    details,
-    createdAt: FieldValue.serverTimestamp(),
-  })
+  try {
+    await db.collection('audit_logs').add({
+      actorUid,
+      action,
+      entityType,
+      entityId,
+      details,
+      createdAt: FieldValue.serverTimestamp(),
+    })
+  } catch (error) {
+    // A logging outage must not make an already-committed sale look failed.
+    console.error('[audit] Could not write audit event:', error)
+  }
 }
 
 /**
@@ -148,6 +154,7 @@ export const createOrder = onCall({ region: REGION }, async (request) => {
     pendingPaymentId: null,
     paymentRequestStatus: null,
   })
+  await tableSnap.ref.update({ status: 'busy' })
   await writeAudit(uid, 'order.created', 'order', orderRef.id, { totalAmount: centsToMoney(totalCents), itemCount: normalizedItems.length })
   return { orderId: orderRef.id, totalAmount: centsToMoney(totalCents) }
 })
@@ -232,7 +239,7 @@ export const registerCashPayment = onCall({ region: REGION }, async (request) =>
     const order = orderSnap.data()
     if (!orderSnap.exists) throw new HttpsError('not-found', 'El pedido no existe.')
     if (order?.status === 'paid') {
-      paymentId = typeof order.pendingPaymentId === 'string' ? order.pendingPaymentId : ''
+      paymentId = typeof order.pendingPaymentId === 'string' ? order.pendingPaymentId : 'cash_' + orderId
       return
     }
     if (!['delivered', 'pending_payment'].includes(String(order?.status))) {
@@ -316,6 +323,9 @@ export const verifyPayment = onCall({ region: REGION }, async (request) => {
     if (!orderSnap.exists || order?.clientId !== payment.clientId) {
       throw new HttpsError('failed-precondition', 'El pedido asociado al pago no es válido.')
     }
+    if (order.status === 'paid' || order.pendingPaymentId !== paymentId) {
+      throw new HttpsError('failed-precondition', 'El pedido ya fue pagado o este aviso ya no está vigente.')
+    }
     const paymentCents = moneyToCents(payment.amount)
     const orderCents = moneyToCents(order.totalAmount)
     if (paymentCents !== orderCents) {
@@ -344,4 +354,61 @@ export const verifyPayment = onCall({ region: REGION }, async (request) => {
 
   await writeAudit(uid, status === 'paid' ? 'payment.yape.approved' : 'payment.yape.rejected', 'payment', paymentId, { orderId })
   return { paymentId, status }
+})
+
+
+/**
+ * Crea o vincula una cuenta de acceso real para un trabajador.
+ * El propietario recibe un enlace de restablecimiento para entregárselo.
+ */
+export const createEmployee = onCall({ region: REGION }, async (request) => {
+  const { uid: actorUid } = await requireStaff(request, ['owner'])
+  const data = asRecord(request.data)
+  const fullName = typeof data.fullName === 'string' ? data.fullName.trim() : ''
+  const email = typeof data.email === 'string' ? data.email.trim().toLowerCase() : ''
+  const role = data.role
+  const allowedRoles: StaffRole[] = ['admin', 'cashier', 'kitchen', 'waiter']
+
+  if (fullName.length < 3 || fullName.length > 100) {
+    throw new HttpsError('invalid-argument', 'Escribe un nombre válido de 3 a 100 caracteres.')
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+    throw new HttpsError('invalid-argument', 'Escribe un correo electrónico válido.')
+  }
+  if (typeof role !== 'string' || !allowedRoles.includes(role as StaffRole)) {
+    throw new HttpsError('invalid-argument', 'Selecciona un rol válido.')
+  }
+
+  const employeeQuery = await db.collection('employees').where('email', '==', email).limit(1).get()
+  if (!employeeQuery.empty) {
+    throw new HttpsError('already-exists', 'Ya existe un trabajador registrado con ese correo.')
+  }
+
+  const auth = getAuth()
+  let account
+  try {
+    account = await auth.getUserByEmail(email)
+    if (account.disabled) throw new HttpsError('failed-precondition', 'La cuenta de autenticación está deshabilitada.')
+  } catch (error) {
+    if (error instanceof HttpsError) throw error
+    if ((error as { code?: string }).code !== 'auth/user-not-found') throw error
+    account = await auth.createUser({ email, displayName: fullName, disabled: false })
+  }
+
+  const employeeRef = db.collection('employees').doc(account.uid)
+  const existingEmployee = await employeeRef.get()
+  if (existingEmployee.exists) {
+    throw new HttpsError('already-exists', 'Esta cuenta ya está vinculada a un trabajador.')
+  }
+
+  await employeeRef.set({
+    fullName,
+    email,
+    role,
+    status: 'active',
+    createdAt: FieldValue.serverTimestamp(),
+  })
+  const passwordResetLink = await auth.generatePasswordResetLink(email)
+  await writeAudit(actorUid, 'employee.created', 'employee', account.uid, { email, role })
+  return { email, passwordResetLink }
 })
