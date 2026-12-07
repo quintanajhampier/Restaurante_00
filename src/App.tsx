@@ -774,7 +774,7 @@ function ReportsView() {
   const from = range === 'day' ? startOfToday() : range === 'week' ? startOfWeek() : startOfMonth()
   const inRange = payments.filter((p) => p.status === 'paid' && (p.verifiedAt ?? p.createdAt) >= from)
   const sales = inRange.reduce((s, p) => s + p.amount, 0)
-  const ordersInRange = orders.filter((o) => o.createdAt >= from)
+  const paidOrderIdsInRange = new Set(inRange.map((p) => p.orderId))
   const paidOrders = new Set(inRange.map((p) => p.orderId)).size
   const expensesInRange = expenses.filter((e) => new Date(e.date + 'T00:00:00').getTime() >= from).reduce((s, e) => s + e.total, 0)
   const salesMinusRecordedExpenses = sales - expensesInRange
@@ -782,16 +782,16 @@ function ReportsView() {
   const topProducts = useMemo(() => {
     const priceMap = new Map(products.map((p) => [p.id, p.price]))
     const sales = new Map<string, { name: string; units: number; total: number }>()
-    for (const o of orders.filter((o) => o.createdAt >= from && o.status === 'paid')) {
+    for (const o of orders.filter((o) => paidOrderIdsInRange.has(o.id))) {
       for (const item of o.items) {
         const entry = sales.get(item.productId) ?? { name: item.name, units: 0, total: 0 }
         entry.units += item.quantity
-        entry.total += (priceMap.get(item.productId) ?? 0) * item.quantity
+        entry.total += (item.price || priceMap.get(item.productId) || 0) * item.quantity
         sales.set(item.productId, entry)
       }
     }
     return [...sales.values()].sort((a, b) => b.total - a.total).slice(0, 5)
-  }, [orders, products, from])
+  }, [orders, products, paidOrderIdsInRange])
 
   return <div className="module-view">
     <div className="module-toolbar">
