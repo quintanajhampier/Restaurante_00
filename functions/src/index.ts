@@ -576,7 +576,7 @@ export const verifyPayment = onCall({ region: REGION }, async (request) => {
     const orderRef = db.collection('orders').doc(orderId)
     const orderSnap = await tx.get(orderRef)
     const order = orderSnap.data()
-    if (!orderSnap.exists || order?.clientId !== payment.clientId) {
+    if (!orderSnap.exists || !order || order.clientId !== payment.clientId) {
       throw new HttpsError('failed-precondition', 'El pedido asociado al pago no es válido.')
     }
     if (order.status === 'paid' || order.pendingPaymentId !== paymentId) {
