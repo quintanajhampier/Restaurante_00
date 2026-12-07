@@ -1063,7 +1063,7 @@ function CashierApp({ role }: { role: Role }) {
         </div>
       })}
 
-      <div id="pending-yape" className="section-title" style={{ marginTop: 30 }}><div><p className="eyebrow">POR VERIFICAR</p><h1>Comprobantes Yape</h1></div></div>
+      <div id="pending-yape" className="section-title" style={{ marginTop: 30 }}><div><p className="eyebrow">POR VERIFICAR</p><h1>Avisos Yape por verificar</h1></div></div>
       {pendingYape.length === 0 ? <div className="empty-state"><p>No hay comprobantes pendientes.</p></div> :
       pendingYape.map((p) => {
         const order = orders.find((o) => o.id === p.orderId)
@@ -1270,6 +1270,7 @@ function DetailModal({ product, onAdd, onClose }: { product: MenuItem; onAdd: (p
 function ClientApp({ role }: { role: Role }) {
   const [tab, setTab] = useState<'menu' | 'orders' | 'pay' | 'review'>('menu')
   const [products, setProducts] = useState<MenuItem[]>([])
+  const [menuCategories, setMenuCategories] = useState<Category[]>([])
   const [tables, setTables] = useState<TableInfo[]>([])
   const [orders, setOrders] = useState<Order[]>([])
   const [loading, setLoading] = useState(true)
@@ -1309,9 +1310,10 @@ function ClientApp({ role }: { role: Role }) {
 
   useEffect(() => {
     const unsubP = subscribeAvailableProducts((items) => { setProducts(items); setLoading(false) }, setOrderError)
+    const unsubC = subscribeCategories(setMenuCategories, setOrderError)
     const unsubT = subscribeTables((t) => setTables(t))
     const unsubO = subscribeClientOrders((o) => setOrders(o))
-    return () => { unsubP(); unsubT(); unsubO() }
+    return () => { unsubP(); unsubC(); unsubT(); unsubO() }
   }, [])
 
   const { user } = useAuth()
@@ -1408,6 +1410,7 @@ function ClientApp({ role }: { role: Role }) {
   })
 
   const categories = [...new Set(products.map((p) => p.category))].filter(Boolean)
+  const categoryLabel = (id: string) => menuCategories.find((category) => category.id === id)?.name ?? id
   const selectedTableNumber = tables.find((t) => t.id === selectedTable)?.number ?? '?'
 
   if (!selectedTable || !tableToken) {
@@ -1429,7 +1432,7 @@ function ClientApp({ role }: { role: Role }) {
     {orderError && <div style={{ padding: '0 19px 10px' }}><ErrorBanner message={orderError} onClose={() => setOrderError(null)} /></div>}
     {tab === 'menu' && <>
       <div className="client-search"><Icon name="search" /><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Buscar en la carta…" /></div>
-      <div className="food-tabs"><button className={activeCat === 'all' ? 'active' : ''} onClick={() => setActiveCat('all')}>Todo</button>{categories.map((c) => <button key={c} className={activeCat === c ? 'active' : ''} onClick={() => setActiveCat(c)}>{c}</button>)}</div>
+      <div className="food-tabs"><button className={activeCat === 'all' ? 'active' : ''} onClick={() => setActiveCat('all')}>Todo</button>{categories.map((c) => <button key={c} className={activeCat === c ? 'active' : ''} onClick={() => setActiveCat(c)}>{categoryLabel(c)}</button>)}</div>
       {loading ? <div className="loading-state"><div className="login-spinner" /><p>Cargando menú…</p></div> :
       filteredProducts.length === 0 ? <div className="client-page"><p className="page-intro">No hay productos disponibles en este momento.</p></div> :
       <div className="client-products">{filteredProducts.map((d) => <article onClick={() => setDetail(d)} key={d.id}><img src={d.imageUrl || '/assets/chaufa.png'} alt={d.name} loading="lazy"/><h3>{d.name}</h3><p>{d.description}</p><div><strong>S/ {d.price.toFixed(2)}</strong><button onClick={(e) => { e.stopPropagation(); addToCart(d) }}><Icon name="plus" /></button></div></article>)}</div>}
