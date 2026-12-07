@@ -22,10 +22,11 @@ async function call<TInput extends Record<string, unknown>, TResult>(
 
 export function createOrderOnServer(
   tableId: string,
+  tableToken: string,
   items: Array<{ productId: string; quantity: number; note?: string }>,
   notes: string,
 ): Promise<CreateOrderResult> {
-  return call('createOrder', { tableId, items, notes })
+  return call('createOrder', { tableId, tableToken, items, notes })
 }
 
 export function createPaymentOnServer(
