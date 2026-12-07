@@ -127,33 +127,10 @@ service cloud.firestore {
     match /orders/{orderId} {
       allow read: if (isClient() && resource.data.clientId == request.auth.uid)
         || isActiveStaff();
-      allow create: if false;
-
-      allow update: if hasAnyRole(['owner', 'admin', 'kitchen'])
-        && request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['status', 'acceptedAt', 'preparedAt'])
-        && (
-          (resource.data.status == 'pending_review'
-            && request.resource.data.status == 'accepted'
-            && request.resource.data.acceptedAt == request.time)
-          || (resource.data.status == 'accepted'
-            && request.resource.data.status == 'preparing')
-          || (resource.data.status == 'preparing'
-            && request.resource.data.status == 'ready'
-            && request.resource.data.preparedAt == request.time)
-        );
-
-      allow update: if hasAnyRole(['owner', 'admin', 'waiter'])
-        && resource.data.status == 'ready'
-        && request.resource.data.status == 'delivered'
-        && request.resource.data.deliveredAt == request.time
-        && request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['status', 'deliveredAt']);
-
-      allow delete: if isAdminLevel();
+      // Order state transitions, totals and payments are server-authoritative.
+      allow create, update, delete: if false;
     }
 
-    // Solo el backend puede crear, modificar o eliminar pagos.
     match /payments/{paymentId} {
       allow read: if (isClient() && resource.data.clientId == request.auth.uid)
         || isCashierLevel();
@@ -162,11 +139,8 @@ service cloud.firestore {
 
     match /tables/{tableId} {
       allow read: if isClient() || isActiveStaff();
-      allow create: if false;
-      allow update: if isAdminLevel()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
-        && request.resource.data.status in ['free', 'busy', 'prep', 'ready', 'due'];
-      allow delete: if isAdminLevel();
+      // Creation, QR rotation and state synchronization happen in Cloud Functions.
+      allow create, update, delete: if false;
     }
 
     match /service_requests/{requestId} {
