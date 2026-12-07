@@ -262,13 +262,6 @@ export async function rotateTableQrToken(tableId: string) {
   return await rotateTableQrTokenOnServer(tableId)
 }
 
-export async function updateTableStatus(id: string, status: TableInfo['status']): Promise<void> {
-  await updateDoc(doc(db, 'tables', id), { status })
-}
-
-export async function deleteTable(id: string): Promise<void> {
-  await deleteDoc(doc(db, 'tables', id))
-}
 
 // ------------------------------------------------------------------
 // PEDIDOS
