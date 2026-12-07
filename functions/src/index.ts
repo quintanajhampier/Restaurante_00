@@ -1,6 +1,6 @@
 import { initializeApp } from 'firebase-admin/app'
-import { getAuth } from 'firebase-admin/auth'
-import { FieldValue, getFirestore } from 'firebase-admin/firestore'
+import { getAuth, type UserRecord } from 'firebase-admin/auth'
+import { FieldValue, getFirestore, type Transaction } from 'firebase-admin/firestore'
 import { HttpsError, onCall, type CallableRequest } from 'firebase-functions/v2/https'
 
 initializeApp()
@@ -29,7 +29,7 @@ function requireClient(request: CallableRequest<unknown>): string {
 }
 
 async function requireStaff(
-  request: Parameters<Parameters<typeof onCall>[1]>[0],
+  request: CallableRequest<unknown>,
   allowedRoles: StaffRole[],
 ): Promise<{ uid: string; role: StaffRole }> {
   const uid = requireUid(request)
@@ -62,6 +62,51 @@ function moneyToCents(value: unknown): number {
 
 function centsToMoney(value: number): number {
   return Number((value / 100).toFixed(2))
+}
+
+async function priceOrderSnapshot(
+  tx: Transaction,
+  order: Record<string, unknown>,
+): Promise<{ items: Array<{ productId: string; name: string; price: number; quantity: number; note: string }>; amount: number }> {
+  if (!Array.isArray(order.items) || order.items.length < 1 || order.items.length > MAX_ORDER_LINES) {
+    throw new HttpsError('failed-precondition', 'El pedido no contiene productos válidos.')
+  }
+
+  const items: Array<{ productId: string; name: string; price: number; quantity: number; note: string }> = []
+  let totalCents = 0
+
+  for (const raw of order.items) {
+    const item = asRecord(raw)
+    const productId = typeof item.productId === 'string' ? item.productId : ''
+    const quantity = item.quantity
+    if (!productId || !Number.isInteger(quantity) || (quantity as number) < 1 || (quantity as number) > MAX_ITEM_QUANTITY) {
+      throw new HttpsError('failed-precondition', 'El pedido contiene una línea inválida.')
+    }
+
+    let name = typeof item.name === 'string' ? item.name : ''
+    let priceValue: unknown = item.price
+    if (typeof priceValue !== 'number' || !Number.isFinite(priceValue) || priceValue < 0) {
+      const productSnap = await tx.get(db.collection('products').doc(productId))
+      const product = productSnap.data()
+      if (!productSnap.exists || typeof product?.price !== 'number') {
+        throw new HttpsError('failed-precondition', 'No es posible calcular un producto antiguo sin precio guardado.')
+      }
+      priceValue = product.price
+      name = String(product.name ?? name ?? 'Producto')
+    }
+    const priceCents = moneyToCents(priceValue)
+    if (priceCents <= 0) throw new HttpsError('failed-precondition', 'El pedido contiene un precio inválido.')
+    totalCents += priceCents * (quantity as number)
+    items.push({
+      productId,
+      name: name.slice(0, 120),
+      price: centsToMoney(priceCents),
+      quantity: quantity as number,
+      note: typeof item.note === 'string' ? item.note.slice(0, 200) : '',
+    })
+  }
+
+  return { items, amount: centsToMoney(totalCents) }
 }
 
 async function writeAudit(
@@ -195,9 +240,8 @@ export const createPayment = onCall({ region: REGION }, async (request) => {
     if (order.paymentRequestStatus === 'pending' || order.paymentRequestStatus === 'pending_verification') {
       throw new HttpsError('already-exists', 'Ya existe un aviso de pago pendiente para este pedido.')
     }
-    const amountCents = moneyToCents(order.totalAmount)
-    if (amountCents <= 0) throw new HttpsError('failed-precondition', 'El pedido no tiene un total válido.')
-    amount = centsToMoney(amountCents)
+    const pricedOrder = await priceOrderSnapshot(tx, order)
+    amount = pricedOrder.amount
     const status = method === 'cash' ? 'pending' : 'pending_verification'
     tx.create(paymentRef, {
       orderId,
@@ -212,6 +256,8 @@ export const createPayment = onCall({ region: REGION }, async (request) => {
       createdAt: FieldValue.serverTimestamp(),
     })
     tx.update(orderRef, {
+      items: pricedOrder.items,
+      totalAmount: amount,
       pendingPaymentId: paymentRef.id,
       paymentRequestStatus: status,
       updatedAt: FieldValue.serverTimestamp(),
@@ -245,9 +291,8 @@ export const registerCashPayment = onCall({ region: REGION }, async (request) =>
     if (!['delivered', 'pending_payment'].includes(String(order?.status))) {
       throw new HttpsError('failed-precondition', 'El pedido debe estar entregado antes de cobrar.')
     }
-    const amountCents = moneyToCents(order?.totalAmount)
-    if (amountCents <= 0) throw new HttpsError('failed-precondition', 'El pedido no tiene un total válido.')
-    const amount = centsToMoney(amountCents)
+    const pricedOrder = await priceOrderSnapshot(tx, order ?? {})
+    const amount = pricedOrder.amount
     const pendingId = typeof order?.pendingPaymentId === 'string' ? order.pendingPaymentId : ''
     const pendingRef = pendingId ? db.collection('payments').doc(pendingId) : null
     const pendingSnap = pendingRef ? await tx.get(pendingRef) : null
@@ -262,14 +307,18 @@ export const registerCashPayment = onCall({ region: REGION }, async (request) =>
         verifiedAt: FieldValue.serverTimestamp(),
       })
     } else {
+      if (pendingSnap?.exists && pendingSnap.data()?.status === 'pending_verification') {
+        tx.update(pendingRef!, {
+          status: 'rejected',
+          reference: 'Aviso reemplazado por pago en efectivo',
+          verifiedBy: uid,
+          verifiedAt: FieldValue.serverTimestamp(),
+        })
+      }
       const createdRef = db.collection('payments').doc('cash_' + orderId)
       const createdSnap = await tx.get(createdRef)
-      if (createdSnap.exists && createdSnap.data()?.status === 'paid') {
-        paymentId = createdRef.id
-        return
-      }
       paymentId = createdRef.id
-      tx.set(createdRef, {
+      if (!createdSnap.exists || createdSnap.data()?.status !== 'paid') tx.set(createdRef, {
         orderId,
         clientId: String(order?.clientId ?? ''),
         amount,
@@ -284,6 +333,7 @@ export const registerCashPayment = onCall({ region: REGION }, async (request) =>
     }
     tx.update(orderRef, {
       status: 'paid',
+      items: pricedOrder.items,
       totalAmount: amount,
       paidAt: FieldValue.serverTimestamp(),
       paymentRequestStatus: 'paid',
@@ -385,7 +435,7 @@ export const createEmployee = onCall({ region: REGION }, async (request) => {
   }
 
   const auth = getAuth()
-  let account
+  let account: UserRecord
   try {
     account = await auth.getUserByEmail(email)
     if (account.disabled) throw new HttpsError('failed-precondition', 'La cuenta de autenticación está deshabilitada.')
