@@ -32,6 +32,17 @@ function Logo({ compact = false }: { compact?: boolean }) {
   return <div className="logo-wrap"><div className="logo-mark">S</div>{!compact && <div><strong>Salvia</strong><span>RESTAURANT OS</span></div>}</div>
 }
 
+function getLimaDateKey(): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Lima',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date())
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]))
+  return `${values.year}-${values.month}-${values.day}`
+}
+
 const ORDER_STATUS_INFO: Record<Order['status'], [string, string]> = {
   pending_review: ['Pendiente de revisión', 'amber'],
   accepted: ['Pedido aceptado', 'blue'],
@@ -74,7 +85,7 @@ function AttendanceWidget() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima' }).format(new Date())
+  const today = getLimaDateKey()
 
   useEffect(() => {
     if (!user || user.role === 'client' || user.isAnonymous) {
@@ -206,7 +217,7 @@ function AdminDashboard() {
   const avgTicket = paidOrderCountToday > 0 ? salesToday / paidOrderCountToday : 0
   const expensesToday = expenses.filter((e) => e.createdAt >= today).reduce((s, e) => s + e.total, 0)
   const pendingReviews = reviews.filter((r) => r.status !== 'resuelto').length
-  const todayKey = new Date().toLocaleDateString('en-CA')
+  const todayKey = getLimaDateKey()
   const workingNow = attendance.filter((a) => a.date === todayKey && !a.checkOutAt).length
   const lowStockProducts = products.filter((p) => !p.isAvailable).length
 
@@ -702,7 +713,7 @@ function EmployeesView() {
     return () => { unsubE(); unsubA() }
   }, [])
 
-  const today = new Date().toLocaleDateString('en-CA')
+  const today = getLimaDateKey()
   const todayRecords = attendance.filter((a) => a.date === today)
 
   const toggleStatus = async (emp: Employee) => {
@@ -753,10 +764,9 @@ function EmployeesView() {
       todayRecords.map((r) => {
         const hours = r.checkOutAt ? ((r.checkOutAt - r.checkInAt) / 3600000).toFixed(1) : null
         const emp = employees.find((e) => e.uid === r.employeeId)
-        const late = new Date(r.checkInAt).getHours() >= 9
         return <div className="activity-row" key={r.id}>
-          <div className={`status-dot ${late ? 'amber' : 'green'}`}/>
-          <div><strong>{r.employeeName || emp?.fullName || r.employeeId}</strong><span>{late ? 'Entrada tardía' : 'Puntual'} · entrada {new Date(r.checkInAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}{r.checkOutAt ? ` · salida ${new Date(r.checkOutAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}` : ' · aún trabajando'}</span></div>
+          <div className="status-dot green"/>
+          <div><strong>{r.employeeName || emp?.fullName || r.employeeId}</strong><span>Registro de entrada · entrada {new Date(r.checkInAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}{r.checkOutAt ? ` · salida ${new Date(r.checkOutAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}` : ' · aún trabajando'}</span></div>
           <time>{hours ? `${hours} h` : 'En curso'}</time>
         </div>
       })}
