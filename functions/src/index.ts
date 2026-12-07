@@ -69,7 +69,7 @@ function hashTableToken(token: string): string {
   return createHash('sha256').update(token).digest('hex')
 }
 
-async function requireValidTableToken(tableId: string, token: string): Promise<FirebaseFirestore.DocumentSnapshot> {
+async function requireValidTableToken(tableId: string, token: string) {
   if (!token || token.length < 32 || token.length > 160) {
     throw new HttpsError('permission-denied', 'Escanea el código QR válido de tu mesa.')
   }
