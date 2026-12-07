@@ -776,7 +776,7 @@ function ReportsView() {
   const sales = inRange.reduce((s, p) => s + p.amount, 0)
   const ordersInRange = orders.filter((o) => o.createdAt >= from)
   const paidOrders = new Set(inRange.map((p) => p.orderId)).size
-  const expensesInRange = expenses.filter((e) => new Date(\`${'${e.date}'}T00:00:00\`).getTime() >= from).reduce((s, e) => s + e.total, 0)
+  const expensesInRange = expenses.filter((e) => new Date(e.date + 'T00:00:00').getTime() >= from).reduce((s, e) => s + e.total, 0)
   const salesMinusRecordedExpenses = sales - expensesInRange
 
   const topProducts = useMemo(() => {
