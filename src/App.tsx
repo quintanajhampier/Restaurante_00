@@ -519,7 +519,7 @@ function TablesView() {
   const statusLabels: Record<TableInfo['status'], string> = { free: 'Disponible', busy: 'Ocupada', prep: 'En preparación', ready: 'Pedido listo', due: 'Cuenta pendiente' }
 
   const makeQrUrl = (tableId: string, token: string) =>
-    `${window.location.origin}/?tableId=${encodeURIComponent(tableId)}&tableToken=${encodeURIComponent(token)}`
+    `${window.location.origin}/#tableId=${encodeURIComponent(tableId)}&tableToken=${encodeURIComponent(token)}`
 
   const handleQr = async (tableId: string, tableNumber: string) => {
     if (!confirm('Al renovar este código, el QR anterior dejará de funcionar. ¿Continuar?')) return
@@ -1142,7 +1142,7 @@ function CashierApp({ role }: { role: Role }) {
       })}
 
       <div id="pending-yape" className="section-title" style={{ marginTop: 30 }}><div><p className="eyebrow">POR VERIFICAR</p><h1>Avisos Yape por verificar</h1></div></div>
-      {pendingYape.length === 0 ? <div className="empty-state"><p>No hay comprobantes pendientes.</p></div> :
+      {pendingYape.length === 0 ? <div className="empty-state"><p>No hay avisos pendientes.</p></div> :
       pendingYape.map((p) => {
         const order = orders.find((o) => o.id === p.orderId)
         const table = tables.find((t) => t.id === order?.tableId)
@@ -1377,7 +1377,7 @@ function ClientApp({ role }: { role: Role }) {
   const [myRequests, setMyRequests] = useState<ServiceRequest[]>([])
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search)
+    const params = new URLSearchParams(window.location.hash.replace(/^#/, ''))
     const tableId = params.get('tableId')
     const token = params.get('tableToken')
     if (tableId && token) {
