@@ -1,0 +1,347 @@
+import { initializeApp } from 'firebase-admin/app'
+import { FieldValue, getFirestore } from 'firebase-admin/firestore'
+import { HttpsError, onCall } from 'firebase-functions/v2/https'
+
+initializeApp()
+
+const db = getFirestore()
+const REGION = 'southamerica-east1'
+const MAX_ORDER_LINES = 10
+const MAX_ITEM_QUANTITY = 20
+
+type StaffRole = 'owner' | 'admin' | 'cashier' | 'kitchen' | 'waiter'
+type PaymentMethod = 'cash' | 'yape'
+
+function requireUid(request: Parameters<Parameters<typeof onCall>[1]>[0]): string {
+  const uid = request.auth?.uid
+  if (!uid) throw new HttpsError('unauthenticated', 'Debes iniciar sesión.')
+  return uid
+}
+
+function requireClient(request: Parameters<Parameters<typeof onCall>[1]>[0]): string {
+  const uid = requireUid(request)
+  const provider = (request.auth?.token.firebase as { sign_in_provider?: string } | undefined)?.sign_in_provider
+  if (provider !== 'anonymous') {
+    throw new HttpsError('permission-denied', 'Esta operación solo está disponible para clientes.')
+  }
+  return uid
+}
+
+async function requireStaff(
+  request: Parameters<Parameters<typeof onCall>[1]>[0],
+  allowedRoles: StaffRole[],
+): Promise<{ uid: string; role: StaffRole }> {
+  const uid = requireUid(request)
+  const provider = (request.auth?.token.firebase as { sign_in_provider?: string } | undefined)?.sign_in_provider
+  if (provider === 'anonymous') throw new HttpsError('permission-denied', 'No tienes permisos de personal.')
+  const employee = await db.collection('employees').doc(uid).get()
+  const data = employee.data()
+  const validRoles: StaffRole[] = ['owner', 'admin', 'cashier', 'kitchen', 'waiter']
+  if (!employee.exists || data?.status !== 'active' || !validRoles.includes(data?.role)) {
+    throw new HttpsError('permission-denied', 'Tu cuenta no tiene un rol activo.')
+  }
+  const role = data.role as StaffRole
+  if (!allowedRoles.includes(role)) throw new HttpsError('permission-denied', 'Tu rol no puede realizar esta operación.')
+  return { uid, role }
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new HttpsError('invalid-argument', 'Los datos enviados no son válidos.')
+  }
+  return value as Record<string, unknown>
+}
+
+function moneyToCents(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new HttpsError('failed-precondition', 'El pedido contiene un precio inválido.')
+  }
+  return Math.round(value * 100)
+}
+
+function centsToMoney(value: number): number {
+  return Number((value / 100).toFixed(2))
+}
+
+async function writeAudit(
+  actorUid: string,
+  action: string,
+  entityType: string,
+  entityId: string,
+  details: Record<string, unknown>,
+): Promise<void> {
+  await db.collection('audit_logs').add({
+    actorUid,
+    action,
+    entityType,
+    entityId,
+    details,
+    createdAt: FieldValue.serverTimestamp(),
+  })
+}
+
+/**
+ * El servidor valida los productos y fija nombre/precio en una instantánea.
+ * El cliente nunca decide el importe que se guardará en el pedido.
+ */
+export const createOrder = onCall({ region: REGION }, async (request) => {
+  const uid = requireClient(request)
+  const data = asRecord(request.data)
+  const tableId = typeof data.tableId === 'string' ? data.tableId.trim() : ''
+  const notes = typeof data.notes === 'string' ? data.notes.trim() : ''
+  if (!tableId || tableId.length > 128) throw new HttpsError('invalid-argument', 'Selecciona una mesa válida.')
+  if (notes.length > 500) throw new HttpsError('invalid-argument', 'La nota del pedido es demasiado larga.')
+  if (!Array.isArray(data.items) || data.items.length < 1 || data.items.length > MAX_ORDER_LINES) {
+    throw new HttpsError('invalid-argument', 'El pedido debe tener entre 1 y 10 productos diferentes.')
+  }
+
+  const tableSnap = await db.collection('tables').doc(tableId).get()
+  if (!tableSnap.exists) throw new HttpsError('failed-precondition', 'La mesa seleccionada ya no existe.')
+
+  const normalizedItems: Array<{ productId: string; name: string; price: number; quantity: number; note: string }> = []
+  const productIds = new Set<string>()
+  let totalCents = 0
+
+  for (const rawItem of data.items) {
+    const item = asRecord(rawItem)
+    const productId = typeof item.productId === 'string' ? item.productId.trim() : ''
+    const quantity = item.quantity
+    const note = typeof item.note === 'string' ? item.note.trim() : ''
+    if (!productId || productId.length > 128 || !Number.isInteger(quantity) || (quantity as number) < 1 || (quantity as number) > MAX_ITEM_QUANTITY) {
+      throw new HttpsError('invalid-argument', 'Un producto tiene identificador o cantidad inválida.')
+    }
+    if (note.length > 200) throw new HttpsError('invalid-argument', 'Una nota de producto es demasiado larga.')
+    if (productIds.has(productId)) throw new HttpsError('invalid-argument', 'No repitas productos en líneas separadas; actualiza su cantidad.')
+    productIds.add(productId)
+
+    const productSnap = await db.collection('products').doc(productId).get()
+    const product = productSnap.data()
+    if (!productSnap.exists || product?.isAvailable !== true) {
+      throw new HttpsError('failed-precondition', 'Uno de los productos ya no está disponible. Actualiza el menú.')
+    }
+    const priceCents = moneyToCents(product.price)
+    if (priceCents <= 0) throw new HttpsError('failed-precondition', 'Un producto tiene un precio inválido.')
+    totalCents += priceCents * (quantity as number)
+    normalizedItems.push({
+      productId,
+      name: String(product.name ?? 'Producto').slice(0, 120),
+      price: centsToMoney(priceCents),
+      quantity: quantity as number,
+      note,
+    })
+  }
+
+  const orderRef = db.collection('orders').doc()
+  await orderRef.set({
+    tableId,
+    clientId: uid,
+    items: normalizedItems,
+    totalAmount: centsToMoney(totalCents),
+    currency: 'PEN',
+    status: 'pending_review',
+    notes,
+    createdAt: FieldValue.serverTimestamp(),
+    acceptedAt: null,
+    preparedAt: null,
+    deliveredAt: null,
+    paidAt: null,
+    pendingPaymentId: null,
+    paymentRequestStatus: null,
+  })
+  await writeAudit(uid, 'order.created', 'order', orderRef.id, { totalAmount: centsToMoney(totalCents), itemCount: normalizedItems.length })
+  return { orderId: orderRef.id, totalAmount: centsToMoney(totalCents) }
+})
+
+/**
+ * Registra el aviso de pago del cliente, usando el total fijado en el pedido.
+ * Solo permite un aviso pendiente por pedido para evitar duplicados.
+ */
+export const createPayment = onCall({ region: REGION }, async (request) => {
+  const uid = requireClient(request)
+  const data = asRecord(request.data)
+  const orderId = typeof data.orderId === 'string' ? data.orderId.trim() : ''
+  const method = data.method
+  const reference = typeof data.reference === 'string' ? data.reference.trim() : ''
+  if (!orderId || (method !== 'cash' && method !== 'yape')) {
+    throw new HttpsError('invalid-argument', 'Selecciona un pedido y un método de pago válido.')
+  }
+  if (method === 'yape' && (reference.length < 4 || reference.length > 80)) {
+    throw new HttpsError('invalid-argument', 'Escribe una referencia Yape válida.')
+  }
+  if (method === 'cash' && reference.length > 80) {
+    throw new HttpsError('invalid-argument', 'La referencia es demasiado larga.')
+  }
+
+  const orderRef = db.collection('orders').doc(orderId)
+  const paymentRef = db.collection('payments').doc()
+  let amount = 0
+
+  await db.runTransaction(async (tx) => {
+    const orderSnap = await tx.get(orderRef)
+    const order = orderSnap.data()
+    if (!orderSnap.exists || order?.clientId !== uid) {
+      throw new HttpsError('not-found', 'No se encontró tu pedido.')
+    }
+    if (!['delivered', 'pending_payment'].includes(String(order.status))) {
+      throw new HttpsError('failed-precondition', 'Solo puedes pagar pedidos entregados.')
+    }
+    if (order.paymentRequestStatus === 'pending' || order.paymentRequestStatus === 'pending_verification') {
+      throw new HttpsError('already-exists', 'Ya existe un aviso de pago pendiente para este pedido.')
+    }
+    const amountCents = moneyToCents(order.totalAmount)
+    if (amountCents <= 0) throw new HttpsError('failed-precondition', 'El pedido no tiene un total válido.')
+    amount = centsToMoney(amountCents)
+    const status = method === 'cash' ? 'pending' : 'pending_verification'
+    tx.create(paymentRef, {
+      orderId,
+      clientId: uid,
+      amount,
+      method: method as PaymentMethod,
+      status,
+      reference,
+      proofUrl: null,
+      verifiedBy: null,
+      verifiedAt: null,
+      createdAt: FieldValue.serverTimestamp(),
+    })
+    tx.update(orderRef, {
+      pendingPaymentId: paymentRef.id,
+      paymentRequestStatus: status,
+      updatedAt: FieldValue.serverTimestamp(),
+    })
+  })
+
+  return { paymentId: paymentRef.id, amount }
+})
+
+/**
+ * Cobro en efectivo: una transacción cierra el pedido y confirma el mismo
+ * aviso de efectivo cuando existe; no deja un segundo pago "fantasma".
+ */
+export const registerCashPayment = onCall({ region: REGION }, async (request) => {
+  const { uid } = await requireStaff(request, ['owner', 'admin', 'cashier'])
+  const data = asRecord(request.data)
+  const orderId = typeof data.orderId === 'string' ? data.orderId.trim() : ''
+  if (!orderId) throw new HttpsError('invalid-argument', 'Pedido inválido.')
+
+  const orderRef = db.collection('orders').doc(orderId)
+  let paymentId = ''
+
+  await db.runTransaction(async (tx) => {
+    const orderSnap = await tx.get(orderRef)
+    const order = orderSnap.data()
+    if (!orderSnap.exists) throw new HttpsError('not-found', 'El pedido no existe.')
+    if (order?.status === 'paid') {
+      paymentId = typeof order.pendingPaymentId === 'string' ? order.pendingPaymentId : ''
+      return
+    }
+    if (!['delivered', 'pending_payment'].includes(String(order?.status))) {
+      throw new HttpsError('failed-precondition', 'El pedido debe estar entregado antes de cobrar.')
+    }
+    const amountCents = moneyToCents(order?.totalAmount)
+    if (amountCents <= 0) throw new HttpsError('failed-precondition', 'El pedido no tiene un total válido.')
+    const amount = centsToMoney(amountCents)
+    const pendingId = typeof order?.pendingPaymentId === 'string' ? order.pendingPaymentId : ''
+    const pendingRef = pendingId ? db.collection('payments').doc(pendingId) : null
+    const pendingSnap = pendingRef ? await tx.get(pendingRef) : null
+
+    if (pendingSnap?.exists && pendingSnap.data()?.method === 'cash' && pendingSnap.data()?.status === 'pending') {
+      paymentId = pendingSnap.id
+      tx.update(pendingRef!, {
+        amount,
+        status: 'paid',
+        reference: 'Efectivo recibido en caja',
+        verifiedBy: uid,
+        verifiedAt: FieldValue.serverTimestamp(),
+      })
+    } else {
+      const createdRef = db.collection('payments').doc('cash_' + orderId)
+      const createdSnap = await tx.get(createdRef)
+      if (createdSnap.exists && createdSnap.data()?.status === 'paid') {
+        paymentId = createdRef.id
+        return
+      }
+      paymentId = createdRef.id
+      tx.set(createdRef, {
+        orderId,
+        clientId: String(order?.clientId ?? ''),
+        amount,
+        method: 'cash',
+        status: 'paid',
+        reference: 'Efectivo recibido en caja',
+        proofUrl: null,
+        verifiedBy: uid,
+        verifiedAt: FieldValue.serverTimestamp(),
+        createdAt: FieldValue.serverTimestamp(),
+      })
+    }
+    tx.update(orderRef, {
+      status: 'paid',
+      totalAmount: amount,
+      paidAt: FieldValue.serverTimestamp(),
+      paymentRequestStatus: 'paid',
+      updatedAt: FieldValue.serverTimestamp(),
+    })
+  })
+
+  if (!paymentId) throw new HttpsError('internal', 'No se pudo confirmar el cobro.')
+  await writeAudit(uid, 'payment.cash.confirmed', 'order', orderId, { paymentId })
+  return { paymentId }
+})
+
+/**
+ * Caja valida el importe registrado frente al total inmutable del pedido.
+ */
+export const verifyPayment = onCall({ region: REGION }, async (request) => {
+  const { uid } = await requireStaff(request, ['owner', 'admin', 'cashier'])
+  const data = asRecord(request.data)
+  const paymentId = typeof data.paymentId === 'string' ? data.paymentId.trim() : ''
+  const status = data.status
+  if (!paymentId || (status !== 'paid' && status !== 'rejected')) {
+    throw new HttpsError('invalid-argument', 'Datos de verificación inválidos.')
+  }
+
+  const paymentRef = db.collection('payments').doc(paymentId)
+  let orderId = ''
+  await db.runTransaction(async (tx) => {
+    const paymentSnap = await tx.get(paymentRef)
+    const payment = paymentSnap.data()
+    if (!paymentSnap.exists || payment?.method !== 'yape' || payment?.status !== 'pending_verification') {
+      throw new HttpsError('failed-precondition', 'Este aviso de Yape ya fue procesado o no existe.')
+    }
+    orderId = String(payment.orderId ?? '')
+    const orderRef = db.collection('orders').doc(orderId)
+    const orderSnap = await tx.get(orderRef)
+    const order = orderSnap.data()
+    if (!orderSnap.exists || order?.clientId !== payment.clientId) {
+      throw new HttpsError('failed-precondition', 'El pedido asociado al pago no es válido.')
+    }
+    const paymentCents = moneyToCents(payment.amount)
+    const orderCents = moneyToCents(order.totalAmount)
+    if (paymentCents !== orderCents) {
+      throw new HttpsError('failed-precondition', 'El importe del aviso no coincide con el total del pedido.')
+    }
+    tx.update(paymentRef, {
+      status,
+      verifiedBy: uid,
+      verifiedAt: FieldValue.serverTimestamp(),
+    })
+    if (status === 'paid') {
+      tx.update(orderRef, {
+        status: 'paid',
+        paidAt: FieldValue.serverTimestamp(),
+        paymentRequestStatus: 'paid',
+        updatedAt: FieldValue.serverTimestamp(),
+      })
+    } else {
+      tx.update(orderRef, {
+        pendingPaymentId: null,
+        paymentRequestStatus: 'rejected',
+        updatedAt: FieldValue.serverTimestamp(),
+      })
+    }
+  })
+
+  await writeAudit(uid, status === 'paid' ? 'payment.yape.approved' : 'payment.yape.rejected', 'payment', paymentId, { orderId })
+  return { paymentId, status }
+})
