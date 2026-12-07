@@ -7,16 +7,19 @@ import {
   addDoc,
   updateDoc,
   deleteDoc,
-  setDoc,
   getDocs,
   getDoc,
   serverTimestamp,
-  runTransaction,
-  increment,
   type Unsubscribe,
 } from 'firebase/firestore'
 import { db as dbNullable, auth as authNullable } from './firebase'
 import type { Firestore } from 'firebase/firestore'
+import {
+  createOrderOnServer,
+  createPaymentOnServer,
+  registerCashPaymentOnServer,
+  verifyPaymentOnServer,
+} from './backend'
 import type { Auth } from 'firebase/auth'
 import type {
   MenuItem, Category, TableInfo, Order, ServiceRequest, OrderItem, Payment,
@@ -274,23 +277,18 @@ export function subscribeClientOrders(onData: (orders: Order[]) => void, onError
  * real lo calcula caja al cobrar, leyendo los productos de Firestore.
  */
 export async function createOrder(tableId: string, items: OrderItem[], notes: string): Promise<string> {
-  const uid = auth.currentUser?.uid
-  if (!uid) throw new Error('No hay usuario autenticado.')
   if (items.length === 0) throw new Error('El pedido está vacío.')
   try {
-    const docRef = await addDoc(collection(db, 'orders'), {
+    const result = await createOrderOnServer(
       tableId,
-      clientId: uid,
-      items: items.map((i) => ({ productId: i.productId, name: i.name, quantity: i.quantity, note: i.note ?? '' })),
-      totalAmount: 0,
-      status: 'pending_review',
+      items.map((item) => ({
+        productId: item.productId,
+        quantity: item.quantity,
+        note: item.note ?? '',
+      })),
       notes,
-      createdAt: serverTimestamp(),
-      acceptedAt: null,
-      preparedAt: null,
-      deliveredAt: null,
-    })
-    return docRef.id
+    )
+    return result.orderId
   } catch (err) {
     throw orderError(err)
   }
@@ -316,24 +314,32 @@ export async function updateOrderStatus(id: string, status: Order['status']): Pr
 // SOLICITUDES DE ATENCIÓN
 // ------------------------------------------------------------------
 
-export function subscribeServiceRequests(onData: (reqs: ServiceRequest[]) => void, onError?: (msg: string) => void): Unsubscribe {
-  return onSnapshot(collection(db, 'service_requests'),
+function serviceRequestFromDoc(d: { id: string; data(): Record<string, unknown> }): ServiceRequest {
+  const data = d.data()
+  return {
+    id: d.id,
+    tableId: typeof data.tableId === 'string' ? data.tableId : '',
+    tableNumber: typeof data.tableNumber === 'string' ? data.tableNumber : '',
+    clientId: typeof data.clientId === 'string' ? data.clientId : '',
+    request: typeof data.request === 'string' ? data.request : '',
+    comment: typeof data.comment === 'string' ? data.comment : '',
+    status: data.status === 'attending' || data.status === 'done' ? data.status : 'pending',
+    attendedBy: typeof data.attendedBy === 'string' ? data.attendedBy : null,
+    attendedAt: data.attendedAt && typeof data.attendedAt === 'object' && 'toMillis' in data.attendedAt
+      ? (data.attendedAt as { toMillis: () => number }).toMillis() : null,
+    createdAt: data.createdAt && typeof data.createdAt === 'object' && 'toMillis' in data.createdAt
+      ? (data.createdAt as { toMillis: () => number }).toMillis() : 0,
+  }
+}
+
+function listenServiceRequests(
+  source: ReturnType<typeof collection> | ReturnType<typeof query>,
+  onData: (reqs: ServiceRequest[]) => void,
+  onError?: (msg: string) => void,
+): Unsubscribe {
+  return onSnapshot(source,
     (snap) => {
-      const reqs: ServiceRequest[] = mapSnapshot(snap, (d) => {
-        const data = d.data()
-        return {
-          id: d.id,
-          tableId: data.tableId ?? '',
-          tableNumber: data.tableNumber ?? '',
-          clientId: data.clientId ?? '',
-          request: data.request ?? '',
-          comment: data.comment ?? '',
-          status: data.status ?? 'pending',
-          attendedBy: data.attendedBy ?? null,
-          attendedAt: data.attendedAt?.toMillis?.() ?? null,
-          createdAt: data.createdAt?.toMillis?.() ?? 0,
-        }
-      })
+      const reqs = mapSnapshot(snap, serviceRequestFromDoc)
       reqs.sort((a, b) => b.createdAt - a.createdAt)
       onData(reqs)
     },
@@ -341,6 +347,20 @@ export function subscribeServiceRequests(onData: (reqs: ServiceRequest[]) => voi
       console.error('[service_requests] listener error:', err)
       onError?.('No se pudieron cargar las solicitudes.')
     })
+}
+
+export function subscribeServiceRequests(onData: (reqs: ServiceRequest[]) => void, onError?: (msg: string) => void): Unsubscribe {
+  return listenServiceRequests(collection(db, 'service_requests'), onData, onError)
+}
+
+/** La consulta queda limitada al UID del cliente; las reglas no son filtros. */
+export function subscribeClientServiceRequests(
+  uid: string,
+  onData: (reqs: ServiceRequest[]) => void,
+  onError?: (msg: string) => void,
+): Unsubscribe {
+  const q = query(collection(db, 'service_requests'), where('clientId', '==', uid))
+  return listenServiceRequests(q, onData, onError)
 }
 
 export async function createServiceRequest(tableId: string, tableNumber: string, request: string, comment: string): Promise<void> {
@@ -404,115 +424,34 @@ export function subscribePayments(onData: (payments: Payment[]) => void, onError
  * Cliente informa un pago. Queda PENDIENTE hasta que el personal
  * lo confirme. Nunca puede marcarse paid desde el cliente.
  */
-export async function createPayment(orderId: string, amount: number, method: Payment['method'], reference: string): Promise<void> {
-  const uid = auth.currentUser?.uid
-  if (!uid) throw new Error('No hay usuario autenticado.')
+export async function createPayment(
+  orderId: string,
+  _amount: number,
+  method: Payment['method'],
+  reference: string,
+): Promise<void> {
   try {
-    await addDoc(collection(db, 'payments'), {
-      orderId,
-      clientId: uid,
-      amount,
-      method,
-      status: method === 'cash' ? 'pending' : 'pending_verification',
-      reference,
-      proofUrl: null,
-      verifiedBy: null,
-      verifiedAt: null,
-      createdAt: serverTimestamp(),
-    })
+    await createPaymentOnServer(orderId, method, reference)
   } catch (err) {
     throw paymentError(err)
   }
 }
 
-/**
- * Cobro en efectivo por parte de caja, ATÓMICO e IDEMPOTENTE.
- * Usa una transacción que lee los productos reales para calcular
- * el importe, verifica que el pedido no esté ya pagado, crea el
- * pago con ID determinista (cash_<orderId>) y actualiza el pedido.
- * Si el pedido ya tiene pago, la operación no hace nada.
- */
 export async function registerCashPayment(orderId: string): Promise<void> {
-  const uid = auth.currentUser?.uid
-  if (!uid) throw new Error('No hay usuario autenticado.')
   try {
-    await runTransaction(db, async (tx) => {
-      const orderRef = doc(db, 'orders', orderId)
-      const paymentRef = doc(db, 'payments', `cash_${orderId}`)
-      const [orderSnap, existingPayment] = await Promise.all([
-        tx.get(orderRef),
-        tx.get(paymentRef),
-      ])
-      if (!orderSnap.exists()) throw new Error('El pedido no existe.')
-      if (existingPayment.exists()) return // idempotente: ya cobrado
-      const order = orderFromDoc(orderSnap)
-      if (order.status === 'paid') throw new Error('Este pedido ya está pagado.')
-
-      // Calcular el importe desde los datos reales de /products
-      const productSnaps = await Promise.all(
-        [...new Set(order.items.map((i) => i.productId))].map((pid) => tx.get(doc(db, 'products', pid))),
-      )
-      const prices = new Map<string, number>()
-      productSnaps.forEach((s) => {
-        if (s.exists()) prices.set(s.id, (s.data().price as number) ?? 0)
-      })
-      const total = order.items.reduce((sum, i) => sum + (prices.get(i.productId) ?? 0) * i.quantity, 0)
-
-      tx.set(paymentRef, {
-        orderId,
-        clientId: order.clientId,
-        amount: total,
-        method: 'cash',
-        status: 'paid',
-        reference: 'Efectivo en caja',
-        proofUrl: null,
-        verifiedBy: uid,
-        verifiedAt: serverTimestamp(),
-        createdAt: serverTimestamp(),
-      })
-      tx.update(orderRef, { status: 'paid' })
-    })
+    await registerCashPaymentOnServer(orderId)
   } catch (err) {
-    if (err instanceof Error && err.message.includes('ya está pagado')) throw err
     throw paymentError(err)
   }
 }
 
-
-/**
- * Verificación de un comprobante Yape: atómica e idempotente.
- * Aprueba: marca el pago como paid y cierra el pedido.
- * Rechaza: marca el pago como rejected (el pedido sigue abierto).
- */
 export async function verifyPayment(id: string, status: 'paid' | 'rejected'): Promise<void> {
-  const uid = auth.currentUser?.uid
-  if (!uid) throw new Error('No hay usuario autenticado.')
   try {
-    await runTransaction(db, async (tx) => {
-      const paymentRef = doc(db, 'payments', id)
-      const paymentSnap = await tx.get(paymentRef)
-      if (!paymentSnap.exists()) throw new Error('El pago no existe.')
-      const payment = paymentSnap.data()
-      if (payment.status === 'paid') return // idempotente
-      if (payment.status !== 'pending_verification') throw new Error('Este pago ya fue procesado.')
-
-      tx.update(paymentRef, {
-        status,
-        verifiedBy: uid,
-        verifiedAt: serverTimestamp(),
-      })
-
-      if (status === 'paid' && typeof payment.orderId === 'string') {
-        const orderRef = doc(db, 'orders', payment.orderId)
-        tx.update(orderRef, { status: 'paid' })
-      }
-    })
+    await verifyPaymentOnServer(id, status)
   } catch (err) {
-    if (err instanceof Error && (err.message.includes('procesado') || err.message.includes('no existe'))) throw err
     throw paymentError(err)
   }
 }
-// ------------------------------------------------------------------
 // GASTOS E INSUMOS
 // ------------------------------------------------------------------
 
@@ -717,5 +656,3 @@ export function subscribeAttendance(onData: (records: AttendanceRecord[]) => voi
       onError?.('No se pudo cargar la asistencia.')
     })
 }
-
-export { increment }
