@@ -46,3 +46,11 @@ export function verifyPaymentOnServer(
 ): Promise<{ paymentId: string; status: 'paid' | 'rejected' }> {
   return call('verifyPayment', { paymentId, status })
 }
+
+export function createEmployeeOnServer(
+  fullName: string,
+  email: string,
+  role: 'admin' | 'cashier' | 'kitchen' | 'waiter',
+): Promise<{ email: string; passwordResetLink: string }> {
+  return call('createEmployee', { fullName, email, role })
+}
