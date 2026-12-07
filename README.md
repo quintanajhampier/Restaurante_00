@@ -73,6 +73,7 @@ La carga actual de Cloudinary usa un upload preset desde el navegador. Configura
 - Cliente crea pedido: la función valida mesa/productos, fija precios y guarda el total.
 - Cocina: recibe cambios en Firestore en tiempo real y avanza los estados permitidos.
 - Mesero: entrega pedidos listos y procesa solicitudes de atención.
+- Personal: registra entrada y salida una sola vez por día, con fecha oficial de America/Lima.
 - Caja: registra efectivo o verifica el aviso de Yape; el importe se compara con el total guardado del pedido.
 - Administración: administra productos, mesas, trabajadores, gastos, reportes y reseñas.
 
