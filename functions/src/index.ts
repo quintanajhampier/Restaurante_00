@@ -537,6 +537,65 @@ export const verifyPayment = onCall({ region: REGION }, async (request) => {
   return { paymentId, status }
 })
 
+
+function limaDateKey(): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Lima',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date())
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]))
+  return `${values.year}-${values.month}-${values.day}`
+}
+
+/** Una única entrada por trabajador y día según la hora oficial de Lima. */
+export const checkIn = onCall({ region: REGION }, async (request) => {
+  const { uid } = await requireStaff(request, ['owner', 'admin', 'cashier', 'kitchen', 'waiter'])
+  const date = limaDateKey()
+  const attendanceRef = db.collection('attendance').doc(`${uid}_${date}`)
+  const employeeRef = db.collection('employees').doc(uid)
+
+  await db.runTransaction(async (tx) => {
+    const attendanceSnap = await tx.get(attendanceRef)
+    const employeeSnap = await tx.get(employeeRef)
+    if (attendanceSnap.exists) throw new HttpsError('already-exists', 'Ya registraste tu entrada hoy.')
+    if (!employeeSnap.exists || employeeSnap.data()?.status !== 'active') {
+      throw new HttpsError('permission-denied', 'Tu cuenta no está activa.')
+    }
+    tx.create(attendanceRef, {
+      employeeId: uid,
+      employeeName: String(employeeSnap.data()?.fullName ?? ''),
+      date,
+      checkInAt: FieldValue.serverTimestamp(),
+      checkOutAt: null,
+    })
+  })
+
+  await writeAudit(uid, 'attendance.check_in', 'attendance', attendanceRef.id, { date })
+  return { date }
+})
+
+/** Cierra la jornada del día; no permite modificar marcaciones anteriores. */
+export const checkOut = onCall({ region: REGION }, async (request) => {
+  const { uid } = await requireStaff(request, ['owner', 'admin', 'cashier', 'kitchen', 'waiter'])
+  const date = limaDateKey()
+  const attendanceRef = db.collection('attendance').doc(`${uid}_${date}`)
+
+  await db.runTransaction(async (tx) => {
+    const attendanceSnap = await tx.get(attendanceRef)
+    const record = attendanceSnap.data()
+    if (!attendanceSnap.exists || record?.employeeId !== uid) {
+      throw new HttpsError('not-found', 'No tienes una entrada registrada hoy.')
+    }
+    if (record.checkOutAt) throw new HttpsError('already-exists', 'Ya registraste tu salida hoy.')
+    tx.update(attendanceRef, { checkOutAt: FieldValue.serverTimestamp() })
+  })
+
+  await writeAudit(uid, 'attendance.check_out', 'attendance', attendanceRef.id, { date })
+  return { date }
+})
+
 /**
  * Crea o vincula una cuenta de acceso real para un trabajador.
  * El propietario recibe un enlace de restablecimiento para entregárselo.
