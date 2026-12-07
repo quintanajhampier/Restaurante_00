@@ -319,6 +319,64 @@ export const createOrder = onCall({ region: REGION }, async (request) => {
   return { orderId: orderRef.id, totalAmount }
 })
 
+
+/** Cambia el estado del pedido y de la mesa en la misma transacción. */
+export const updateOrderStatus = onCall({ region: REGION }, async (request) => {
+  const data = asRecord(request.data)
+  const orderId = typeof data.orderId === 'string' ? data.orderId.trim() : ''
+  const nextStatus = data.status
+  const allowedStatuses = ['accepted', 'preparing', 'ready', 'delivered']
+  if (!orderId || typeof nextStatus !== 'string' || !allowedStatuses.includes(nextStatus)) {
+    throw new HttpsError('invalid-argument', 'Transición de pedido inválida.')
+  }
+
+  const allowedRoles: StaffRole[] = nextStatus === 'delivered'
+    ? ['owner', 'admin', 'waiter']
+    : ['owner', 'admin', 'kitchen']
+  const { uid } = await requireStaff(request, allowedRoles)
+  const orderRef = db.collection('orders').doc(orderId)
+  const transitions: Record<string, string> = {
+    accepted: 'pending_review',
+    preparing: 'accepted',
+    ready: 'preparing',
+    delivered: 'ready',
+  }
+  const tableStatuses: Record<string, string> = {
+    accepted: 'busy',
+    preparing: 'prep',
+    ready: 'ready',
+    delivered: 'due',
+  }
+
+  let tableId = ''
+  await db.runTransaction(async (tx) => {
+    const orderSnap = await tx.get(orderRef)
+    const order = orderSnap.data()
+    if (!orderSnap.exists) throw new HttpsError('not-found', 'El pedido no existe.')
+    if (order?.status !== transitions[nextStatus]) {
+      throw new HttpsError('failed-precondition', 'El pedido cambió de estado. Actualiza el panel e inténtalo nuevamente.')
+    }
+    tableId = typeof order.tableId === 'string' ? order.tableId : ''
+    const tableRef = tableId ? db.collection('tables').doc(tableId) : null
+    const tableSnap = tableRef ? await tx.get(tableRef) : null
+    if (!tableSnap?.exists) throw new HttpsError('failed-precondition', 'La mesa asociada al pedido no existe.')
+
+    const orderUpdate: Record<string, unknown> = {
+      status: nextStatus,
+      updatedAt: FieldValue.serverTimestamp(),
+    }
+    if (nextStatus === 'accepted') orderUpdate.acceptedAt = FieldValue.serverTimestamp()
+    if (nextStatus === 'ready') orderUpdate.preparedAt = FieldValue.serverTimestamp()
+    if (nextStatus === 'delivered') orderUpdate.deliveredAt = FieldValue.serverTimestamp()
+
+    tx.update(orderRef, orderUpdate)
+    tx.update(tableRef!, { status: tableStatuses[nextStatus] })
+  })
+
+  await writeAudit(uid, 'order.status.changed', 'order', orderId, { status: nextStatus, tableId })
+  return { orderId, status: nextStatus }
+})
+
 /**
  * Registra el aviso de pago del cliente, usando el total fijado en el pedido.
  * Solo permite un aviso pendiente por pedido para evitar duplicados.
