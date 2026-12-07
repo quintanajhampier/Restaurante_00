@@ -22,3 +22,14 @@ vitest.config.cjs.timestamp-*.mjs
 vitest.config.ts.timestamp-*.mjs
 vitest.config.mts.timestamp-*.mjs
 vitest.config.cts.timestamp-*.mjs
+
+# Build outputs, caches and local environment files
+dist/
+coverage/
+.firebase/
+.vercel/
+functions/lib/
+functions/node_modules/
+.env.*.local
+.env.development
+.env.test
