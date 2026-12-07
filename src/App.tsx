@@ -508,7 +508,6 @@ function ExpenseForm({ onClose }: { onClose: () => void }) {
   const [category, setCategory] = useState<ExpenseCategory>('ingredientes')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [invitationLink, setInvitationLink] = useState<string | null>(null)
 
   const handleSave = async () => {
     setError(null)
@@ -645,6 +644,8 @@ function EmployeeForm({ onClose }: { onClose: () => void }) {
   const [role, setRole] = useState<'admin' | 'cashier' | 'kitchen' | 'waiter'>('waiter')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  const [invitationLink, setInvitationLink] = useState<string | null>(null)
 
   const handleSave = async () => {
     setError(null)
