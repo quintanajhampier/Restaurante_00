@@ -8,7 +8,7 @@ import type { IconName, Role, PanelType, MenuItem, Category, TableInfo, Order, S
 import { ROLE_LABELS } from './types'
 import {
   subscribeProducts, subscribeAvailableProducts, subscribeCategories,
-  subscribeTables, subscribeOrders, subscribeClientOrders, subscribeServiceRequests,
+  subscribeTables, subscribeOrders, subscribeClientOrders, subscribeServiceRequests, subscribeClientServiceRequests,
   createProduct, updateProduct, deleteProduct, createCategory, deleteCategory,
   createTable, updateTableStatus, deleteTable,
   createOrder, updateOrderStatus,
@@ -939,7 +939,7 @@ function CashierApp({ role }: { role: Role }) {
   // Los pedidos del cliente llegan sin precios (el cliente no envía
   // precios). El importe real se calcula desde /products.
   const priceMap = useMemo(() => new Map(products.map((p) => [p.id, p.price])), [products])
-  const orderTotal = (o: Order) => o.items.reduce((s, i) => s + (priceMap.get(i.productId) ?? 0) * i.quantity, 0)
+  const orderTotal = (o: Order) => o.totalAmount > 0 ? o.totalAmount : o.items.reduce((s, i) => s + ((i.price || priceMap.get(i.productId) || 0) * i.quantity), 0)
   const dueOrders = orders.filter((o) => ['delivered', 'pending_payment'].includes(o.status) && !payments.some((p) => p.orderId === o.id && p.status === 'paid'))
   const today = startOfToday()
   const todayPaid = payments.filter((p) => p.status === 'paid' && p.createdAt >= today)
@@ -971,7 +971,7 @@ function CashierApp({ role }: { role: Role }) {
   }
 
   const pendingYape = payments.filter((p) => p.status === 'pending_verification' && p.method === 'yape')
-  const history = payments.filter((p) => p.status !== 'pending_verification').slice(0, 8)
+  const history = payments.filter((p) => p.status === 'paid' || p.status === 'rejected').slice(0, 8)
 
   return <div className="ops-shell cashier-shell">
     <header className="ops-header"><Logo /><div className="ops-title"><Icon name="cash" /><div><strong>Panel de caja</strong><span>Turno de caja 01</span></div></div><div className="ops-right"><div className="live"><i /> Sincronizado</div><button className="icon-button"><Icon name="bell" />{pendingYape.length > 0 && <b>{pendingYape.length}</b>}</button></div></header>
@@ -1021,7 +1021,7 @@ function CashierApp({ role }: { role: Role }) {
           <div className={`account-icon ${p.status === 'paid' ? 'ready' : 'due'}`}><Icon name={p.status === 'paid' ? 'check' : 'close'} size={16} /></div>
           <div><strong>Mesa {table?.number ?? '—'}</strong><span>{p.method === 'cash' ? 'Efectivo' : 'Yape'} · {new Date(p.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</span></div>
           <strong>{fmtMoney(p.amount)}</strong>
-          <span>{p.status === 'paid' ? 'Pagado' : 'Rechazado'}</span>
+          <span>{p.status === 'paid' ? 'Pagado' : p.status === 'rejected' ? 'Rechazado' : 'Pendiente'}</span>
           <span></span>
         </div>
       })}
@@ -1116,7 +1116,7 @@ function WaiterApp({ role }: { role: Role }) {
 function PayTab({ orders, tables, products }: { orders: Order[]; tables: TableInfo[]; products: MenuItem[] }) {
   // El total se calcula desde los precios reales de la carta.
   const priceMap = useMemo(() => new Map(products.map((p) => [p.id, p.price])), [products])
-  const orderTotal = (o: Order) => o.items.reduce((s, i) => s + (priceMap.get(i.productId) ?? 0) * i.quantity, 0)
+  const orderTotal = (o: Order) => o.totalAmount > 0 ? o.totalAmount : o.items.reduce((s, i) => s + ((i.price || priceMap.get(i.productId) || 0) * i.quantity), 0)
   const [paying, setPaying] = useState<Order | null>(null)
   const [method, setMethod] = useState<Payment['method'] | null>(null)
   const [reference, setReference] = useState('')
@@ -1166,10 +1166,10 @@ function PayTab({ orders, tables, products }: { orders: Order[]; tables: TableIn
           <button className="client-pay" onClick={() => setMethod('yape')}><b className="yape-dot">Y</b><div><strong>Yape</strong><span>Envía tu comprobante para verificar</span></div><Icon name="arrow" /></button>
         </> : <>
           <div className="attention-heading"><div className="attention-icon"><Icon name="check" /></div><div><span>CONFIRMAR PAGO</span><h2>{method === 'cash' ? 'Pago en efectivo' : 'Pago con Yape'}</h2></div><button onClick={() => setMethod(null)}>×</button></div>
-          <p className="attention-intro">{method === 'cash' ? 'Confirma y acércate a caja para completar el pago. El cajero lo registrará al recibir tu dinero.' : 'Realiza el pago en la app de Yape y escribe el número de operación. Caja lo verificará en minutos.'}</p>
+          <p className="attention-intro">{method === 'cash' ? 'Confirma y acércate a caja para completar el pago. El cajero lo registrará al recibir tu dinero.' : 'Realiza el pago en Yape y registra el número de operación. Caja verificará el aviso; esta versión no almacena una imagen del comprobante.'}</p>
           {method === 'yape' && <label className="form-label">Número de operación Yape<input className="attention-input" value={reference} onChange={(e) => setReference(e.target.value)} placeholder="Ej. 123456789" /></label>}
           <button className="attention-submit" disabled={sending || orderTotal(paying) <= 0 || (method === 'yape' && !reference.trim())} onClick={handleSubmit}>
-            {sending ? 'Enviando…' : method === 'cash' ? 'Avisar a caja que pagaré en efectivo' : 'Enviar comprobante'}
+            {sending ? 'Enviando…' : method === 'cash' ? 'Avisar a caja que pagaré en efectivo' : 'Enviar aviso de pago'}
           </button>
           {error && <div className="login-error" style={{ marginTop: 10 }}>{error}</div>}
         </>}
@@ -1240,16 +1240,14 @@ function ClientApp({ role }: { role: Role }) {
 
   useEffect(() => {
     if (!clientUid) return
-    return subscribeServiceRequests((reqs) => {
-      setMyRequests(reqs.filter((r) => r.clientId === clientUid))
-    })
+    return subscribeClientServiceRequests(clientUid, setMyRequests, setOrderError)
   }, [clientUid])
 
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0)
   const cartTotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0)
   // Los pedidos guardados no traen precios: se calculan desde la carta.
   const savedPriceMap = useMemo(() => new Map(products.map((p) => [p.id, p.price])), [products])
-  const orderTotal = (o: Order) => o.items.reduce((s, i) => s + (savedPriceMap.get(i.productId) ?? 0) * i.quantity, 0)
+  const orderTotal = (o: Order) => o.totalAmount > 0 ? o.totalAmount : o.items.reduce((s, i) => s + ((i.price || savedPriceMap.get(i.productId) || 0) * i.quantity), 0)
 
   const addToCart = (product: MenuItem, note = '') => {
     setCart((prev) => {
