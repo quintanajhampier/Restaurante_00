@@ -119,22 +119,24 @@ function AdminDashboard() {
 
   const today = startOfToday()
   const paidPayments = payments.filter((p) => p.status === 'paid')
-  const todayPayments = paidPayments.filter((p) => p.createdAt >= today)
+  const todayPayments = paidPayments.filter((p) => (p.verifiedAt ?? p.createdAt) >= today)
   const salesToday = todayPayments.reduce((sum, p) => sum + p.amount, 0)
   const todayOrders = orders.filter((o) => o.createdAt >= today)
   const activeOrders = orders.filter((o) => !['paid', 'cancelled'].includes(o.status))
   const busyTables = tables.filter((t) => t.status !== 'free').length
-  const avgTicket = todayPayments.length > 0 ? salesToday / todayPayments.length : 0
+  const paidOrderCountToday = new Set(todayPayments.map((p) => p.orderId)).size
+  const avgTicket = paidOrderCountToday > 0 ? salesToday / paidOrderCountToday : 0
   const expensesToday = expenses.filter((e) => e.createdAt >= today).reduce((s, e) => s + e.total, 0)
   const pendingReviews = reviews.filter((r) => r.status !== 'resuelto').length
-  const workingNow = attendance.filter((a) => !a.checkOutAt).length
+  const todayKey = new Date().toLocaleDateString('en-CA')
+  const workingNow = attendance.filter((a) => a.date === todayKey && !a.checkOutAt).length
   const lowStockProducts = products.filter((p) => !p.isAvailable).length
 
   const metrics = [
     ['Ventas de hoy', fmtMoney(salesToday), `${todayPayments.length} pagos`, 'spark-a'],
     ['Pedidos', String(todayOrders.length), `${activeOrders.length} activos`, 'spark-b'],
     ['Mesas ocupadas', `${busyTables} / ${tables.length}`, tables.length ? `${Math.round(busyTables / tables.length * 100)}%` : '0%', 'spark-c'],
-    ['Ticket promedio', fmtMoney(avgTicket), `${paidPayments.length} cobros verificados`, 'spark-d'],
+    ['Ticket promedio', fmtMoney(avgTicket), `${paidOrderCountToday} pedidos cobrados`, 'spark-d'],
   ]
 
   const weeklySales = useMemo(() => {
@@ -145,7 +147,7 @@ function AdminDashboard() {
     monday.setHours(0, 0, 0, 0)
     const mondayStart = monday.getTime()
     for (const p of paidPayments) {
-      const dayIndex = Math.floor((p.createdAt - mondayStart) / 86400000)
+      const dayIndex = Math.floor(((p.verifiedAt ?? p.createdAt) - mondayStart) / 86400000)
       if (dayIndex >= 0 && dayIndex < 7) days[dayIndex] += p.amount
     }
     const weekTotal = days.reduce((s, v) => s + v, 0)
@@ -162,11 +164,11 @@ function AdminDashboard() {
   const priceMap = useMemo(() => new Map(products.map((p) => [p.id, p.price])), [products])
   const topProducts = useMemo(() => {
     const sales = new Map<string, { name: string; units: number; total: number }>()
-    for (const o of orders.filter((o) => ['delivered', 'paid'].includes(o.status))) {
+    for (const o of orders.filter((o) => o.status === 'paid')) {
       for (const item of o.items) {
         const entry = sales.get(item.productId) ?? { name: item.name, units: 0, total: 0 }
         entry.units += item.quantity
-        entry.total += (priceMap.get(item.productId) ?? 0) * item.quantity
+        entry.total += (item.price || priceMap.get(item.productId) || 0) * item.quantity
         sales.set(item.productId, entry)
       }
     }
@@ -770,17 +772,17 @@ function ReportsView() {
   }, [])
 
   const from = range === 'day' ? startOfToday() : range === 'week' ? startOfWeek() : startOfMonth()
-  const inRange = payments.filter((p) => p.status === 'paid' && p.createdAt >= from)
+  const inRange = payments.filter((p) => p.status === 'paid' && (p.verifiedAt ?? p.createdAt) >= from)
   const sales = inRange.reduce((s, p) => s + p.amount, 0)
   const ordersInRange = orders.filter((o) => o.createdAt >= from)
-  const paidOrders = ordersInRange.filter((o) => o.status === 'paid').length
-  const expensesInRange = expenses.filter((e) => e.createdAt >= from).reduce((s, e) => s + e.total, 0)
-  const netProfit = sales - expensesInRange
+  const paidOrders = new Set(inRange.map((p) => p.orderId)).size
+  const expensesInRange = expenses.filter((e) => new Date(\`${'${e.date}'}T00:00:00\`).getTime() >= from).reduce((s, e) => s + e.total, 0)
+  const salesMinusRecordedExpenses = sales - expensesInRange
 
   const topProducts = useMemo(() => {
     const priceMap = new Map(products.map((p) => [p.id, p.price]))
     const sales = new Map<string, { name: string; units: number; total: number }>()
-    for (const o of orders.filter((o) => o.createdAt >= from && ['delivered', 'paid'].includes(o.status))) {
+    for (const o of orders.filter((o) => o.createdAt >= from && o.status === 'paid')) {
       for (const item of o.items) {
         const entry = sales.get(item.productId) ?? { name: item.name, units: 0, total: 0 }
         entry.units += item.quantity
@@ -806,7 +808,7 @@ function ReportsView() {
       <div><span>PAGOS VERIFICADOS</span><strong>{inRange.length}</strong></div>
       <div><span>PEDIDOS</span><strong>{paidOrders} pagados</strong></div>
       <div><span>GASTOS DEL PERÍODO</span><strong>{fmtMoney(expensesInRange)}</strong></div>
-      <div><span>UTILIDAD NETA</span><strong style={{ color: netProfit >= 0 ? '#5f8b53' : '#b44f35' }}>{fmtMoney(netProfit)}</strong></div>
+      <div><span>VENTAS - GASTOS REGISTRADOS</span><strong style={{ color: salesMinusRecordedExpenses >= 0 ? '#5f8b53' : '#b44f35' }}>{fmtMoney(salesMinusRecordedExpenses)}</strong></div>
     </div>
     <ErrorBanner message={error} onClose={() => setError(null)} />
     <div className="panel" style={{ padding: 19 }}>
@@ -1008,7 +1010,7 @@ function CashierApp({ role }: { role: Role }) {
   const orderTotal = (o: Order) => o.totalAmount > 0 ? o.totalAmount : o.items.reduce((s, i) => s + ((i.price || priceMap.get(i.productId) || 0) * i.quantity), 0)
   const dueOrders = orders.filter((o) => ['delivered', 'pending_payment'].includes(o.status) && !payments.some((p) => p.orderId === o.id && p.status === 'paid'))
   const today = startOfToday()
-  const todayPaid = payments.filter((p) => p.status === 'paid' && p.createdAt >= today)
+  const todayPaid = payments.filter((p) => p.status === 'paid' && (p.verifiedAt ?? p.createdAt) >= today)
   const cashToday = todayPaid.filter((p) => p.method === 'cash').reduce((s, p) => s + p.amount, 0)
   const yapeToday = todayPaid.filter((p) => p.method === 'yape').reduce((s, p) => s + p.amount, 0)
 
