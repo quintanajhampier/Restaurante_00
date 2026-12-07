@@ -17,7 +17,7 @@ import {
   subscribePayments, verifyPayment, registerCashPayment, createPayment,
   subscribeExpenses, createExpense, deleteExpense,
   subscribeReviews, createReview, updateReview,
-  subscribeEmployees, subscribeAttendance, checkIn, checkOut,
+  subscribeEmployees, subscribeAttendance, subscribeEmployeeAttendance, checkIn, checkOut,
   updateEmployeeStatus, createEmployeeRecord,
 } from './lib/firestore'
 
@@ -68,6 +68,84 @@ const fmtMoney = (n: number) => `S/ ${n.toLocaleString('es-PE', { minimumFractio
 // PANELES DE OPERACIÓN
 // ==================================================================
 
+function AttendanceWidget() {
+  const { user } = useAuth()
+  const [record, setRecord] = useState<AttendanceRecord | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima' }).format(new Date())
+
+  useEffect(() => {
+    if (!user || user.role === 'client' || user.isAnonymous) {
+      setLoading(false)
+      return
+    }
+    setLoading(true)
+    return subscribeEmployeeAttendance(user.uid, (records) => {
+      setRecord(records.find((entry) => entry.date === today) ?? null)
+      setLoading(false)
+    }, (message) => {
+      setError(message)
+      setLoading(false)
+    })
+  }, [user?.uid, user?.role, user?.isAnonymous, today])
+
+  if (!user || user.role === 'client' || user.isAnonymous) return null
+
+  const closed = Boolean(record?.checkOutAt)
+  const onShift = Boolean(record && !record.checkOutAt)
+  const actionLabel = loading ? 'Cargando asistencia…'
+    : saving ? 'Registrando…'
+      : closed ? 'Jornada cerrada'
+        : onShift ? 'Marcar salida'
+          : 'Marcar entrada'
+
+  const handleClick = async () => {
+    if (loading || saving || closed) return
+    setSaving(true)
+    setError(null)
+    try {
+      if (onShift) {
+        await checkOut()
+        setRecord((current) => current ? { ...current, checkOutAt: Date.now() } : current)
+      } else {
+        await checkIn()
+        setRecord({
+          id: `${user.uid}_${today}`,
+          employeeId: user.uid,
+          employeeName: user.email ?? 'Trabajador',
+          date: today,
+          checkInAt: Date.now(),
+          checkOutAt: null,
+        })
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo registrar la asistencia.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const time = record?.checkInAt
+    ? new Date(record.checkInAt).toLocaleTimeString('es-PE', { timeZone: 'America/Lima', hour: '2-digit', minute: '2-digit' })
+    : null
+
+  return <div className="attendance-widget" style={{ display: 'inline-flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+    <span style={{ fontSize: 10, color: '#687165', whiteSpace: 'nowrap' }}>
+      {closed ? 'Jornada finalizada' : onShift ? `Entrada ${time ?? ''}` : 'Asistencia sin marcar'}
+    </span>
+    <button
+      type="button"
+      className="attendance-action"
+      onClick={handleClick}
+      disabled={loading || saving || closed}
+      style={{ border: 0, borderRadius: 8, padding: '8px 10px', fontSize: 10, fontWeight: 700, cursor: closed ? 'default' : 'pointer', background: closed ? '#e7e9e4' : '#2e3b30', color: closed ? '#667064' : '#fff', opacity: loading || saving ? 0.7 : 1 }}
+    >{actionLabel}</button>
+    {error && <span role="alert" style={{ fontSize: 10, color: '#a33b2b' }}>{error}</span>}
+  </div>
+}
+
 function TopBar({ title, subtitle }: { title: string; subtitle: string }) {
   const { user } = useAuth()
   const initials = user?.email ? user.email.slice(0, 2).toUpperCase() : 'CM'
@@ -75,7 +153,7 @@ function TopBar({ title, subtitle }: { title: string; subtitle: string }) {
   return <header className="topbar">
     <div><p className="eyebrow">{subtitle}</p><h1>{title}</h1></div>
     <div className="top-actions">
-      <div className="live"><i/> Operación en vivo</div>
+      <div className="live"><i/> Operación en vivo</div><AttendanceWidget />
       <div className="avatar">{initials}</div>
       <div className="user-meta"><strong>{user?.email || 'Casa Misti'}</strong><span>{label}</span></div>
     </div>
@@ -954,7 +1032,7 @@ function KitchenApp({ role }: { role: Role }) {
   }
 
   return <div className="ops-shell">
-    <header className="ops-header"><Logo /><div className="ops-title"><Icon name="chef" /><div><strong>Panel de cocina</strong><span>{orders.filter((o) => !['paid', 'cancelled', 'delivered'].includes(o.status)).length} pedidos activos</span></div></div><div className="ops-right"><div className="live"><i/> Sincronizado</div></div></header>
+    <header className="ops-header"><Logo /><div className="ops-title"><Icon name="chef" /><div><strong>Panel de cocina</strong><span>{orders.filter((o) => !['paid', 'cancelled', 'delivered'].includes(o.status)).length} pedidos activos</span></div></div><div className="ops-right"><div className="live"><i/> Sincronizado</div><AttendanceWidget /></div></header>
     <main className="kitchen-main">
       <ErrorBanner message={error || actionError} onClose={() => { setError(null); setActionError(null) }} />
       <div className="kitchen-summary"><div><p className="eyebrow">COCINA EN VIVO</p><h1>Buen servicio, equipo.</h1></div></div>
@@ -1042,7 +1120,7 @@ function CashierApp({ role }: { role: Role }) {
   const history = payments.filter((p) => p.status === 'paid' || p.status === 'rejected').slice(0, 8)
 
   return <div className="ops-shell cashier-shell">
-    <header className="ops-header"><Logo /><div className="ops-title"><Icon name="cash" /><div><strong>Panel de caja</strong><span>Turno de caja 01</span></div></div><div className="ops-right"><div className="live"><i /> Sincronizado</div><button className="icon-button" aria-label="Ver pagos Yape pendientes" onClick={() => document.getElementById('pending-yape')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}><Icon name="bell" />{pendingYape.length > 0 && <b>{pendingYape.length}</b>}</button></div></header>
+    <header className="ops-header"><Logo /><div className="ops-title"><Icon name="cash" /><div><strong>Panel de caja</strong><span>Turno de caja 01</span></div></div><div className="ops-right"><div className="live"><i /> Sincronizado</div><AttendanceWidget /><button className="icon-button" aria-label="Ver pagos Yape pendientes" onClick={() => document.getElementById('pending-yape')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}><Icon name="bell" />{pendingYape.length > 0 && <b>{pendingYape.length}</b>}</button></div></header>
     <main className="cashier-main">
       <section className="accounts">
         <ErrorBanner message={listenerError} onClose={() => setListenerError(null)} />
@@ -1146,7 +1224,7 @@ function WaiterApp({ role }: { role: Role }) {
   }
 
   return <div className="ops-shell waiter-shell">
-    <header className="ops-header"><Logo /><div className="ops-title"><Icon name="bell" /><div><strong>Atención de mesas</strong><span>Panel exclusivo para mozos · Salón principal</span></div></div><div className="ops-right"><div className="live"><i /> Solicitudes en vivo</div><button className="icon-button" aria-label="Ver solicitudes y pedidos listos" onClick={() => document.getElementById('waiter-requests')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}><Icon name="bell" />{active.length + readyOrders.length > 0 && <b>{active.length + readyOrders.length}</b>}</button></div></header>
+    <header className="ops-header"><Logo /><div className="ops-title"><Icon name="bell" /><div><strong>Atención de mesas</strong><span>Panel exclusivo para mozos · Salón principal</span></div></div><div className="ops-right"><div className="live"><i /> Solicitudes en vivo</div><AttendanceWidget /><button className="icon-button" aria-label="Ver solicitudes y pedidos listos" onClick={() => document.getElementById('waiter-requests')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}><Icon name="bell" />{active.length + readyOrders.length > 0 && <b>{active.length + readyOrders.length}</b>}</button></div></header>
     <main className="waiter-main">
       <ErrorBanner message={error || actionError} onClose={() => { setError(null); setActionError(null) }} />
       <section className="waiter-heading"><div><p className="eyebrow">SERVICIO EN SALÓN</p><h1>Peticiones de clientes</h1><p>Recibe y atiende las solicitudes enviadas desde cada mesa.</p></div>
