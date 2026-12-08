@@ -220,3 +220,63 @@
 .confirm-modal > div { display: flex; justify-content: space-between; padding: 12px 18px; border-top: 1px solid #e2e1da; border-bottom: 1px solid #e2e1da; font-size: 12px; margin: 0 18px; }
 .confirm-modal > div strong { font: 800 16px Manrope; }
 .confirm-modal .client-submit { margin: 10px 18px 0; width: calc(100% - 36px); }
+
+/* ============================================================
+   BARRA DE NAVEGACIÓN CLIENTE (3 botones centrados)
+   ============================================================ */
+.client-nav { grid-template-columns: repeat(3, 1fr); }
+
+/* ============================================================
+   EFECTO BURBUJA (Apple): degradado multicolor rotativo con blur
+   Se aplica de fondo a todos los paneles del sistema.
+   ============================================================ */
+@property --bubble-angle { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
+
+.admin-shell, .ops-shell, .client-bg, .login-screen { position: relative; isolation: isolate; }
+.admin-shell::before, .admin-shell::after,
+.ops-shell::before, .ops-shell::after,
+.client-bg::before, .client-bg::after,
+.login-screen::before, .login-screen::after {
+  content: '';
+  position: fixed;
+  z-index: -1;
+  border-radius: 50%;
+  pointer-events: none;
+  filter: blur(80px);
+  opacity: 0.45;
+  animation: bubble-float 18s ease-in-out infinite alternate;
+}
+.admin-shell::before, .ops-shell::before, .client-bg::before, .login-screen::before {
+  width: 420px; height: 420px; top: -140px; left: -120px;
+  background: radial-gradient(circle, #e8a07c, #e8a07c00 70%);
+}
+.admin-shell::after, .ops-shell::after, .client-bg::after, .login-screen::after {
+  width: 520px; height: 520px; bottom: -180px; right: -140px;
+  background: radial-gradient(circle, #9fbf95, #9fbf9500 70%);
+  animation-delay: -9s;
+}
+@keyframes bubble-float {
+  from { transform: translate(0, 0) scale(1); }
+  to { transform: translate(50px, 40px) scale(1.18); }
+}
+
+/* Anillo burbuja rotativo alrededor de la tarjeta de login */
+.login-card { position: relative; }
+.login-card::before {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: inherit;
+  z-index: -1;
+  background: conic-gradient(from var(--bubble-angle), #d35f3e, #e39b39, #e8d98a, #6d9561, #4f7d8e, #a76a8e, #d35f3e);
+  filter: blur(14px);
+  opacity: 0.7;
+  animation: bubble-spin 14s linear infinite;
+}
+@keyframes bubble-spin { to { --bubble-angle: 360deg; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .admin-shell::before, .admin-shell::after, .ops-shell::before, .ops-shell::after,
+  .client-bg::before, .client-bg::after, .login-screen::before, .login-screen::after,
+  .login-card::before { animation: none; }
+}
