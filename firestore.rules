@@ -198,13 +198,13 @@ service cloud.firestore {
             && request.resource.data.proofUrl == null
             && request.resource.data.createdAt == request.time)
           || (
-            // Cobro en efectivo registrado por el personal en caja.
-            // El clientId es el del pedido (no el del cajero). Ventas
-            // manuales usan orderId == 'manual'.
+            // Cobro registrado por el personal en caja (efectivo, Yape
+            // u otro método). El clientId es el del pedido (no el del
+            // cajero). Ventas manuales usan orderId == 'manual'.
             hasAnyRole(['cashier', 'owner', 'admin'])
             && isActiveStaff()
             && request.resource.data.keys().hasOnly(['orderId', 'clientId', 'amount', 'method', 'status', 'reference', 'proofUrl', 'verifiedBy', 'verifiedAt', 'createdAt'])
-            && request.resource.data.method == 'cash'
+            && request.resource.data.method in ['cash', 'yape', 'other']
             && request.resource.data.status == 'paid'
             && request.resource.data.amount is number
             && request.resource.data.amount > 0

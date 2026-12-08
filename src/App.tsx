@@ -997,7 +997,7 @@ function CashierApp({ role }: { role: Role }) {
               <td>{o.items.reduce((s, i) => s + i.quantity, 0)}</td>
               <td>{new Date(o.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</td>
               <td className="cash-table-amount">{total > 0 ? fmtMoney(total) : 'Al cobrar'}</td>
-              <td><button className="pay-button cash-table-pay" disabled={actingId === o.id} onClick={() => { setPaying(o); setPayMethod(null); setPayRef('') }}>
+              <td><button className="cash-table-pay" disabled={actingId === o.id} onClick={() => { setPaying(o); setPayMethod(null); setPayRef('') }}>
                 {actingId === o.id ? '…' : 'Cobrar'}
               </button></td>
             </tr>

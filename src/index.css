@@ -233,7 +233,7 @@
 .cash-table-num { font: 800 15px Manrope; color: #282c27; }
 .cash-table-ref { font-size: 10px; color: #85867e; }
 .cash-table-amount { font: 800 12px Manrope; color: #282c27; white-space: nowrap; }
-.cash-table-pay { border: 0; background: #d35f3e; color: #fff; border-radius: 8px; padding: 8px 16px; font-size: 10px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.cash-table-pay { width: auto; display: inline-flex; align-items: center; justify-content: center; border: 0; background: #d35f3e; color: #fff; border-radius: 8px; padding: 8px 16px; font-size: 10px; font-weight: 700; cursor: pointer; white-space: nowrap; }
 .cash-table-pay:disabled { background: #c9c6be; color: #f0eee8; cursor: not-allowed; }
 .cash-table-rejected td { opacity: .65; }
 .method-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 9px; font-weight: 700; border-radius: 9px; padding: 4px 8px; background: #eee; white-space: nowrap; }
