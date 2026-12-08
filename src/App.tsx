@@ -1021,7 +1021,7 @@ function CashierApp({ role }: { role: Role }) {
             <div className="cash-card-num yape">Y</div>
             <div className="cash-card-info">
               <strong>Mesa {table?.number ?? '?'}</strong>
-              <small>{p.reference || 'Sin número de operación'} · {new Date(p.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</small>
+              <small>{p.reference || 'Sin número de operación'} · {new Date(p.createdAt).toLocaleString('es-PE', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</small>
             </div>
             <div className="cash-card-right">
               <span className="cash-card-amount">{fmtMoney(p.amount)}</span>
@@ -1044,7 +1044,7 @@ function CashierApp({ role }: { role: Role }) {
             <span className={`method-chip ${p.method}`}>{p.method === 'cash' ? 'Efectivo' : p.method === 'yape' ? 'Yape' : 'Otro'}</span>
             <div className="cash-card-info">
               <strong>Mesa {table?.number ?? '—'}</strong>
-              <small>{p.reference || '—'} · {new Date(p.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</small>
+              <small>{p.reference || '—'} · {new Date(p.createdAt).toLocaleString('es-PE', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</small>
             </div>
             <span className="cash-card-amount">{fmtMoney(p.amount)}</span>
             <span className={`pay-state ${p.status === 'paid' ? 'ok' : 'bad'}`}>{p.status === 'paid' ? 'Pagado' : 'Rechazado'}</span>
