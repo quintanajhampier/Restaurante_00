@@ -222,6 +222,35 @@
 .confirm-modal .client-submit { margin: 10px 18px 0; width: calc(100% - 36px); }
 
 /* ============================================================
+   PANEL DE CAJA: tablas ordenadas de cuentas y pagos
+   ============================================================ */
+.cash-table-wrap { background: #fbfaf6; border: 1px solid #ddddd5; border-radius: 14px; margin-top: 14px; overflow-x: auto; box-shadow: 0 2px 8px #33331e08; }
+.cash-table { width: 100%; border-collapse: collapse; font-size: 11px; min-width: 560px; }
+.cash-table thead th { text-align: left; font-size: 8px; font-weight: 800; letter-spacing: .8px; color: #999b92; background: #f7f6f1; padding: 11px 16px; border-bottom: 1px solid #e8e7e0; white-space: nowrap; }
+.cash-table tbody td { padding: 12px 16px; border-bottom: 1px solid #ecebe5; color: #4a4b46; vertical-align: middle; }
+.cash-table tbody tr:last-child td { border-bottom: 0; }
+.cash-table tbody tr:hover td { background: #f8f6f0; }
+.cash-table-num { font: 800 15px Manrope; color: #282c27; }
+.cash-table-ref { font-size: 10px; color: #85867e; }
+.cash-table-amount { font: 800 12px Manrope; color: #282c27; white-space: nowrap; }
+.cash-table-pay { border: 0; background: #d35f3e; color: #fff; border-radius: 8px; padding: 8px 16px; font-size: 10px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.cash-table-pay:disabled { background: #c9c6be; color: #f0eee8; cursor: not-allowed; }
+.cash-table-rejected td { opacity: .65; }
+.method-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 9px; font-weight: 700; border-radius: 9px; padding: 4px 8px; background: #eee; white-space: nowrap; }
+.method-chip::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.method-chip.cash { background: #f5ded6; color: #b95135; }
+.method-chip.yape { background: #e2eee0; color: #598151; }
+.method-chip.other { background: #ece8f2; color: #63608d; }
+.pay-state { display: inline-flex; align-items: center; gap: 5px; font-size: 9px; font-weight: 700; border-radius: 9px; padding: 4px 8px; white-space: nowrap; }
+.pay-state::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.pay-state.ok { background: #e7f1e3; color: #4d8252; }
+.pay-state.bad { background: #f6dfd8; color: #b44f35; }
+.total-line.grand { border-top: 2px solid #282c27; margin-top: 8px; padding-top: 14px; }
+.total-line.grand strong { font: 800 20px Manrope; color: #282c27; }
+.row-actions .confirm-yes, .row-actions .confirm-no { border: 0; border-radius: 8px; padding: 8px 12px; font-size: 10px; font-weight: 700; cursor: pointer; }
+.row-actions .confirm-yes:disabled, .row-actions .confirm-no:disabled { opacity: .6; cursor: not-allowed; }
+
+/* ============================================================
    BARRA DE NAVEGACIÓN CLIENTE (3 botones centrados)
    ============================================================ */
 .client-nav { grid-template-columns: repeat(3, 1fr); }

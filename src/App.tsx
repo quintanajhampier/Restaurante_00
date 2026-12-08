@@ -925,6 +925,9 @@ function CashierApp({ role }: { role: Role }) {
   const [actingId, setActingId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [listenerError, setListenerError] = useState<string | null>(null)
+  const [paying, setPaying] = useState<Order | null>(null)
+  const [payMethod, setPayMethod] = useState<'cash' | 'yape' | 'other' | null>(null)
+  const [payRef, setPayRef] = useState('')
 
   useEffect(() => {
     const unsubO = subscribeOrders((items) => { setOrders(items); setLoading(false) }, setListenerError)
@@ -956,11 +959,12 @@ function CashierApp({ role }: { role: Role }) {
     }
   }
 
-  const handleCash = async (order: Order) => {
+  const handleCash = async (order: Order, method: 'cash' | 'yape' | 'other', reference: string) => {
     setActingId(order.id)
     setError(null)
     try {
-      await registerCashPayment(order.id)
+      await registerCashPayment(order.id, method, reference.trim())
+      setPaying(null)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error al registrar el pago.')
     } finally {
@@ -969,7 +973,8 @@ function CashierApp({ role }: { role: Role }) {
   }
 
   const pendingYape = payments.filter((p) => p.status === 'pending_verification' && p.method === 'yape')
-  const history = payments.filter((p) => p.status !== 'pending_verification').slice(0, 8)
+  const history = payments.filter((p) => p.status !== 'pending_verification').slice(0, 12)
+  const otherToday = todayPaid.filter((p) => p.method === 'other').reduce((s, p) => s + p.amount, 0)
 
   return <div className="ops-shell cashier-shell">
     <header className="ops-header"><Logo /><div className="ops-title"><Icon name="cash" /><div><strong>Panel de caja</strong><span>Turno de caja 01</span></div></div><div className="ops-right"><div className="live"><i /> Sincronizado</div><button className="icon-button"><Icon name="bell" />{pendingYape.length > 0 && <b>{pendingYape.length}</b>}</button></div></header>
@@ -979,50 +984,74 @@ function CashierApp({ role }: { role: Role }) {
         <div className="section-title"><div><p className="eyebrow">CUENTAS ABIERTAS</p><h1>Mesas por cobrar</h1></div></div>
       {loading ? <div className="loading-state"><div className="login-spinner" /><p>Cargando cuentas…</p></div> :
       dueOrders.length === 0 ? <div className="empty-requests"><div><Icon name="check" /></div><h3>Todas las cuentas están al día</h3><p>Los pedidos pendientes de pago aparecerán aquí en tiempo real.</p></div> :
-      dueOrders.map((o) => {
-        const table = tables.find((t) => t.id === o.tableId)
-        const total = orderTotal(o)
-        return <div className="account-row" key={o.id}>
-          <div className="account-icon due"><Icon name="wallet" size={18} /></div>
-          <div><strong>Mesa {table?.number ?? '?'}</strong><span>#{o.id.slice(-4)} · {o.items.reduce((s, i) => s + i.quantity, 0)} productos</span></div>
-          <strong>{total > 0 ? fmtMoney(total) : 'Al cobrar'}</strong>
-          <span>{new Date(o.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</span>
-          <button className="pay-button" style={{ gridRow: 'auto', width: 'auto', padding: '8px 14px' }} disabled={actingId === o.id} onClick={() => handleCash(o)}>
-            {actingId === o.id ? 'Registrando…' : 'Cobrar'}
-          </button>
-        </div>
-      })}
+      <div className="cash-table-wrap">
+        <table className="cash-table">
+          <thead><tr><th>Mesa</th><th>Pedido</th><th>Productos</th><th>Hora</th><th>Importe</th><th></th></tr></thead>
+          <tbody>
+          {dueOrders.map((o) => {
+            const table = tables.find((t) => t.id === o.tableId)
+            const total = orderTotal(o)
+            return <tr key={o.id}>
+              <td><b className="cash-table-num">{table?.number ?? '?'}</b></td>
+              <td><span className="cash-table-ref">#{o.id.slice(-4)}</span></td>
+              <td>{o.items.reduce((s, i) => s + i.quantity, 0)}</td>
+              <td>{new Date(o.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</td>
+              <td className="cash-table-amount">{total > 0 ? fmtMoney(total) : 'Al cobrar'}</td>
+              <td><button className="pay-button cash-table-pay" disabled={actingId === o.id} onClick={() => { setPaying(o); setPayMethod(null); setPayRef('') }}>
+                {actingId === o.id ? '…' : 'Cobrar'}
+              </button></td>
+            </tr>
+          })}
+          </tbody>
+        </table>
+      </div>}
 
       <div className="section-title" style={{ marginTop: 30 }}><div><p className="eyebrow">POR VERIFICAR</p><h1>Comprobantes Yape</h1></div></div>
       {pendingYape.length === 0 ? <div className="empty-state"><p>No hay comprobantes pendientes.</p></div> :
-      pendingYape.map((p) => {
-        const order = orders.find((o) => o.id === p.orderId)
-        const table = tables.find((t) => t.id === order?.tableId)
-        return <div className="account-row" key={p.id}>
-          <div className="account-icon prep"><b className="yape-dot">Y</b></div>
-          <div><strong>Mesa {table?.number ?? '?'}</strong><span>Ref: {p.reference || '—'}</span></div>
-          <strong>{fmtMoney(p.amount)}</strong>
-          <span>{new Date(p.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</span>
-          <div className="row-actions">
-            <button className="confirm-yes" style={{ padding: '8px 12px', borderRadius: 8, border: 0, cursor: 'pointer' }} disabled={actingId === p.id} onClick={() => handleVerify(p.id, 'paid')}>Aprobar</button>
-            <button className="confirm-no" style={{ padding: '8px 12px', borderRadius: 8, border: 0, cursor: 'pointer' }} disabled={actingId === p.id} onClick={() => handleVerify(p.id, 'rejected')}>Rechazar</button>
-          </div>
-        </div>
-      })}
+      <div className="cash-table-wrap">
+        <table className="cash-table">
+          <thead><tr><th>Mesa</th><th>Referencia</th><th>Hora</th><th>Importe</th><th>Acciones</th></tr></thead>
+          <tbody>
+          {pendingYape.map((p) => {
+            const order = orders.find((o) => o.id === p.orderId)
+            const table = tables.find((t) => t.id === order?.tableId)
+            return <tr key={p.id}>
+              <td><b className="cash-table-num">{table?.number ?? '?'}</b></td>
+              <td><span className="cash-table-ref">{p.reference || '—'}</span></td>
+              <td>{new Date(p.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</td>
+              <td className="cash-table-amount">{fmtMoney(p.amount)}</td>
+              <td>
+                <div className="row-actions">
+                  <button className="confirm-yes" disabled={actingId === p.id} onClick={() => handleVerify(p.id, 'paid')}>Aprobar</button>
+                  <button className="confirm-no" disabled={actingId === p.id} onClick={() => handleVerify(p.id, 'rejected')}>Rechazar</button>
+                </div>
+              </td>
+            </tr>
+          })}
+          </tbody>
+        </table>
+      </div>}
 
       <div className="section-title" style={{ marginTop: 30 }}><div><p className="eyebrow">HISTORIAL</p><h1>Últimos pagos procesados</h1></div></div>
       {history.length === 0 ? <div className="empty-state"><p>Sin pagos procesados todavía.</p></div> :
-      history.map((p) => {
-        const order = orders.find((o) => o.id === p.orderId)
-        const table = tables.find((t) => t.id === order?.tableId)
-        return <div className="account-row" key={p.id} style={{ opacity: 0.75 }}>
-          <div className={`account-icon ${p.status === 'paid' ? 'ready' : 'due'}`}><Icon name={p.status === 'paid' ? 'check' : 'close'} size={16} /></div>
-          <div><strong>Mesa {table?.number ?? '—'}</strong><span>{p.method === 'cash' ? 'Efectivo' : 'Yape'} · {new Date(p.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</span></div>
-          <strong>{fmtMoney(p.amount)}</strong>
-          <span>{p.status === 'paid' ? 'Pagado' : 'Rechazado'}</span>
-          <span></span>
-        </div>
-      })}
+      <div className="cash-table-wrap">
+        <table className="cash-table">
+          <thead><tr><th>Mesa</th><th>Método</th><th>Hora</th><th>Importe</th><th>Estado</th></tr></thead>
+          <tbody>
+          {history.map((p) => {
+            const order = orders.find((o) => o.id === p.orderId)
+            const table = tables.find((t) => t.id === order?.tableId)
+            return <tr key={p.id} className={p.status !== 'paid' ? 'cash-table-rejected' : ''}>
+              <td><b className="cash-table-num">{table?.number ?? '—'}</b></td>
+              <td><span className={`method-chip ${p.method}`}>{p.method === 'cash' ? 'Efectivo' : p.method === 'yape' ? 'Yape' : 'Otro'}</span></td>
+              <td>{new Date(p.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</td>
+              <td className="cash-table-amount">{fmtMoney(p.amount)}</td>
+              <td><span className={`pay-state ${p.status === 'paid' ? 'ok' : 'bad'}`}>{p.status === 'paid' ? 'Pagado' : 'Rechazado'}</span></td>
+            </tr>
+          })}
+          </tbody>
+        </table>
+      </div>}
 
       {error && <ErrorBanner message={error} onClose={() => setError(null)} />}
     </section>
@@ -1030,10 +1059,30 @@ function CashierApp({ role }: { role: Role }) {
       <div className="checkout-head"><span>RESUMEN DEL TURNO</span><h2>Arqueo de hoy</h2><p>Se actualiza en tiempo real con cada cobro.</p></div>
       <div className="total-line"><span>Efectivo</span><strong>{fmtMoney(cashToday)}</strong></div>
       <div className="total-line"><span>Yape</span><strong>{fmtMoney(yapeToday)}</strong></div>
-      <div className="total-line"><span>Total cobrado</span><strong>{fmtMoney(cashToday + yapeToday)}</strong></div>
+      <div className="total-line"><span>Otros</span><strong>{fmtMoney(otherToday)}</strong></div>
+      <div className="total-line grand"><span>Total cobrado</span><strong>{fmtMoney(cashToday + yapeToday + otherToday)}</strong></div>
       <p className="release-note">Los totales coinciden con los pagos verificados registrados en el sistema.</p>
     </aside>
-    </main><LogoutButton role={role} />
+    </main>
+    {paying && <div className="modal-backdrop" onClick={() => actingId !== paying.id && setPaying(null)}>
+      <div className="attention-modal" onClick={(e) => e.stopPropagation()}>
+        {!payMethod ? <>
+          <div className="attention-heading"><div className="attention-icon"><Icon name="cash" /></div><div><span>MESA {tables.find((t) => t.id === paying.tableId)?.number ?? '?'}</span><h2>¿Con qué pagaron?</h2></div><button onClick={() => setPaying(null)}>×</button></div>
+          <p className="attention-intro">Total a cobrar: <strong>{fmtMoney(orderTotal(paying))}</strong></p>
+          <button className="client-pay" onClick={() => setPayMethod('cash')}><Icon name="cash" /><div><strong>Efectivo</strong><span>Recibes el dinero directamente en caja</span></div><Icon name="arrow" /></button>
+          <button className="client-pay" onClick={() => setPayMethod('yape')}><b className="yape-dot">Y</b><div><strong>Yape</strong><span>Ya te enviaron el comprobante o lo pagará ahora</span></div><Icon name="arrow" /></button>
+          <button className="client-pay" onClick={() => setPayMethod('other')}><Icon name="wallet" /><div><strong>Otros</strong><span>Plin, tarjeta u otro método</span></div><Icon name="arrow" /></button>
+        </> : <>
+          <div className="attention-heading"><div className="attention-icon"><Icon name="check" /></div><div><span>CONFIRMAR COBRO</span><h2>{payMethod === 'cash' ? 'Pago en efectivo' : payMethod === 'yape' ? 'Pago con Yape' : 'Otro método'}</h2></div><button onClick={() => setPayMethod(null)}>×</button></div>
+          <p className="attention-intro">Se registrará un cobro de <strong>{fmtMoney(orderTotal(paying))}</strong> como pagado.</p>
+          {payMethod !== 'cash' && <label className="form-label">{payMethod === 'yape' ? 'Número de operación Yape (opcional)' : 'Referencia (opcional)'}<input className="attention-input" value={payRef} onChange={(e) => setPayRef(e.target.value)} placeholder={payMethod === 'yape' ? 'Ej. 123456789' : 'Ej. Plin, tarjeta…'} /></label>}
+          <button className="attention-submit" disabled={actingId === paying.id} onClick={() => handleCash(paying, payMethod, payRef)}>
+            {actingId === paying.id ? 'Registrando…' : 'Confirmar cobro'}
+          </button>
+        </>}
+      </div>
+    </div>}
+    <LogoutButton role={role} />
   </div>
 }
 

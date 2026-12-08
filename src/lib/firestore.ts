@@ -426,13 +426,13 @@ export async function createPayment(orderId: string, amount: number, method: Pay
 }
 
 /**
- * Cobro en efectivo por parte de caja, ATÓMICO e IDEMPOTENTE.
+ * Cobro manual desde caja, ATÓMICO e IDEMPOTENTE.
  * Usa una transacción que lee los productos reales para calcular
  * el importe, verifica que el pedido no esté ya pagado, crea el
  * pago con ID determinista (cash_<orderId>) y actualiza el pedido.
  * Si el pedido ya tiene pago, la operación no hace nada.
  */
-export async function registerCashPayment(orderId: string): Promise<void> {
+export async function registerCashPayment(orderId: string, method: 'cash' | 'yape' | 'other' = 'cash', reference = ''): Promise<void> {
   const uid = auth.currentUser?.uid
   if (!uid) throw new Error('No hay usuario autenticado.')
   try {
@@ -462,9 +462,9 @@ export async function registerCashPayment(orderId: string): Promise<void> {
         orderId,
         clientId: order.clientId,
         amount: total,
-        method: 'cash',
+        method,
         status: 'paid',
-        reference: 'Efectivo en caja',
+        reference: reference || (method === 'cash' ? 'Efectivo en caja' : method === 'yape' ? 'Yape en caja' : 'Pago registrado en caja'),
         proofUrl: null,
         verifiedBy: uid,
         verifiedAt: serverTimestamp(),

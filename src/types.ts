@@ -65,7 +65,7 @@ export type PaymentStatus =
   | 'rejected'
   | 'voided'
 
-export type PaymentMethod = 'cash' | 'yape'
+export type PaymentMethod = 'cash' | 'yape' | 'other'
 
 export type EmployeeStatus = 'active' | 'inactive'
 
