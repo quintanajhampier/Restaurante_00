@@ -1113,71 +1113,6 @@ function WaiterApp({ role }: { role: Role }) {
   </div>
 }
 
-function PayTab({ orders, tables, products }: { orders: Order[]; tables: TableInfo[]; products: MenuItem[] }) {
-  // El total se calcula desde los precios reales de la carta.
-  const priceMap = useMemo(() => new Map(products.map((p) => [p.id, p.price])), [products])
-  const orderTotal = (o: Order) => o.items.reduce((s, i) => s + (priceMap.get(i.productId) ?? 0) * i.quantity, 0)
-  const [paying, setPaying] = useState<Order | null>(null)
-  const [method, setMethod] = useState<Payment['method'] | null>(null)
-  const [reference, setReference] = useState('')
-  const [sending, setSending] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const dueOrders = orders.filter((o) => ['delivered', 'pending_payment'].includes(o.status) && !['paid'].includes(o.status))
-  const balance = dueOrders.reduce((s, o) => s + orderTotal(o), 0)
-  const fmt = (n: number) => `S/ ${n.toFixed(2)}`
-
-  const handleSubmit = async () => {
-    if (!paying || !method) return
-    setSending(true)
-    setError(null)
-    try {
-      await createPayment(paying.id, orderTotal(paying), method, reference.trim())
-      setPaying(null)
-      setMethod(null)
-      setReference('')
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error al enviar el pago.')
-    } finally {
-      setSending(false)
-    }
-  }
-
-  return <div className="client-page">
-    <p className="eyebrow">TU CUENTA</p>
-    <h1>Pagos</h1>
-    <div className="balance-card"><span>SALDO PENDIENTE</span><strong>{fmt(balance)}</strong><p>{dueOrders.length} pedidos por pagar</p></div>
-    {dueOrders.length === 0 ? <p className="page-intro">No tienes pedidos pendientes de pago.</p> :
-      dueOrders.map((o) => {
-        const table = tables.find((t) => t.id === o.tableId)
-        return <div className="client-order-card" key={o.id} style={{ marginBottom: 10 }}>
-          <div><span>PEDIDO #{o.id.slice(-4)}</span><b>Mesa {table?.number ?? '?'}</b></div>
-          <div className="order-total"><span>{o.items.reduce((s, i) => s + i.quantity, 0)} productos</span><strong>{fmt(orderTotal(o))}</strong></div>
-          <button className="client-submit" style={{ marginTop: 10 }} onClick={() => { setPaying(o); setMethod(null); setReference('') }}>Pagar este pedido <Icon name="arrow" /></button>
-        </div>
-      })}
-
-    {paying && <div className="modal-backdrop" onClick={() => !sending && setPaying(null)}>
-      <div className="attention-modal" onClick={(e) => e.stopPropagation()}>
-        {!method ? <>
-          <div className="attention-heading"><div className="attention-icon"><Icon name="wallet" /></div><div><span>PEDIDO #{paying.id.slice(-4)}</span><h2>¿Cómo pagas?</h2></div><button onClick={() => setPaying(null)}>×</button></div>
-          <p className="attention-intro">Total a pagar: <strong>{fmt(orderTotal(paying))}</strong></p>
-          <button className="client-pay" onClick={() => setMethod('cash')}><Icon name="cash" /><div><strong>Efectivo</strong><span>Paga directamente en caja</span></div><Icon name="arrow" /></button>
-          <button className="client-pay" onClick={() => setMethod('yape')}><b className="yape-dot">Y</b><div><strong>Yape</strong><span>Envía tu comprobante para verificar</span></div><Icon name="arrow" /></button>
-        </> : <>
-          <div className="attention-heading"><div className="attention-icon"><Icon name="check" /></div><div><span>CONFIRMAR PAGO</span><h2>{method === 'cash' ? 'Pago en efectivo' : 'Pago con Yape'}</h2></div><button onClick={() => setMethod(null)}>×</button></div>
-          <p className="attention-intro">{method === 'cash' ? 'Confirma y acércate a caja para completar el pago. El cajero lo registrará al recibir tu dinero.' : 'Realiza el pago en la app de Yape y escribe el número de operación. Caja lo verificará en minutos.'}</p>
-          {method === 'yape' && <label className="form-label">Número de operación Yape<input className="attention-input" value={reference} onChange={(e) => setReference(e.target.value)} placeholder="Ej. 123456789" /></label>}
-          <button className="attention-submit" disabled={sending || orderTotal(paying) <= 0 || (method === 'yape' && !reference.trim())} onClick={handleSubmit}>
-            {sending ? 'Enviando…' : method === 'cash' ? 'Avisar a caja que pagaré en efectivo' : 'Enviar comprobante'}
-          </button>
-          {error && <div className="login-error" style={{ marginTop: 10 }}>{error}</div>}
-        </>}
-      </div>
-    </div>}
-  </div>
-}
-
 function DetailModal({ product, onAdd, onClose }: { product: MenuItem; onAdd: (p: MenuItem, note: string) => void; onClose: () => void }) {
   const [note, setNote] = useState('')
   return <div className="modal-backdrop" onClick={onClose}>
@@ -1200,7 +1135,7 @@ function DetailModal({ product, onAdd, onClose }: { product: MenuItem; onAdd: (p
 }
 
 function ClientApp({ role }: { role: Role }) {
-  const [tab, setTab] = useState<'menu' | 'orders' | 'pay' | 'review'>('menu')
+  const [tab, setTab] = useState<'menu' | 'orders' | 'review'>('menu')
   const [products, setProducts] = useState<MenuItem[]>([])
   const [tables, setTables] = useState<TableInfo[]>([])
   const [orders, setOrders] = useState<Order[]>([])
@@ -1372,7 +1307,6 @@ function ClientApp({ role }: { role: Role }) {
         {myRequests.filter((r) => r.status !== 'done').map((r) => <div key={r.id} className="payment-history"><p><span><strong>{r.request}</strong><small>{r.status === 'pending' ? 'Pendiente de atención' : 'El mozo va en camino'}</small></span><Icon name={r.status === 'pending' ? 'clock' : 'check'} size={14} /></p></div>)}
       </>}
     </div>}
-    {tab === 'pay' && <PayTab orders={orders} tables={tables} products={products} />}
     {tab === 'review' && <div className="client-page"><p className="eyebrow">SOLO PARA NOSOTROS</p><h1>Cuéntanos tu experiencia</h1><p className="page-intro">Tu opinión es privada y solo será leída por la administración de Casa Misti.</p>
       {reviewSent ? <div className="attention-success"><div className="confirm-icon"><Icon name="check" /></div><span>RESEÑA ENVIADA</span><h2>Gracias por contarnos</h2><p>La administración leerá tu mensaje y, si requiere respuesta, la registrará internamente.</p><button onClick={() => { setReviewSent(false); setTab('menu') }}>Volver al menú</button></div> :
       <>
@@ -1386,7 +1320,7 @@ function ClientApp({ role }: { role: Role }) {
         <button className="client-submit" disabled={sendingReview || !rating || reviewText.trim().length < 3} onClick={handleSendReview}>{sendingReview ? 'Enviando…' : 'Enviar comentario privado'} <Icon name="arrow" /></button>
       </>}
     </div>}
-    <nav className="client-nav"><button className={tab === 'menu' ? 'active' : ''} onClick={() => setTab('menu')}><Icon name="grid" /><span>Menú</span></button><button className={tab === 'orders' ? 'active' : ''} onClick={() => setTab('orders')}><Icon name="bag" /><span>Pedidos</span></button><button className={tab === 'pay' ? 'active' : ''} onClick={() => setTab('pay')}><Icon name="wallet" /><span>Pagos</span></button><button className={tab === 'review' ? 'active' : ''} onClick={() => setTab('review')}><Icon name="message" /><span>Opinión</span></button></nav>
+    <nav className="client-nav"><button className={tab === 'menu' ? 'active' : ''} onClick={() => setTab('menu')}><Icon name="grid" /><span>Menú</span></button><button className={tab === 'orders' ? 'active' : ''} onClick={() => setTab('orders')}><Icon name="bag" /><span>Pedidos</span></button><button className={tab === 'review' ? 'active' : ''} onClick={() => setTab('review')}><Icon name="message" /><span>Opinión</span></button></nav>
     {cartCount > 0 && tab === 'menu' && <button className="cart-bar" onClick={() => setSent(true)}><span><b>{cartCount}</b> Ver mi pedido</span><strong>S/ {cartTotal.toFixed(2)} <Icon name="arrow" /></strong></button>}
     {detail && <DetailModal product={detail} onAdd={addToCart} onClose={() => setDetail(null)} />}
     {sent && <div className="modal-backdrop" onClick={() => setSent(false)}>
