@@ -227,6 +227,56 @@
 .cash-table-wrap { background: #fbfaf6; border: 1px solid #ddddd5; border-radius: 14px; margin-top: 14px; overflow-x: auto; box-shadow: 0 2px 8px #33331e08; }
 .cash-table { width: 100%; border-collapse: collapse; font-size: 11px; min-width: 560px; }
 .cash-table thead th { text-align: left; font-size: 8px; font-weight: 800; letter-spacing: .8px; color: #999b92; background: #f7f6f1; padding: 11px 16px; border-bottom: 1px solid #e8e7e0; white-space: nowrap; }
+/* ============================================================
+   CAJA (rediseño): resumen, tarjetas y filas de historial
+   ============================================================ */
+.cashier-main { display: block; padding: 20px 24px 80px; max-width: 980px; margin: 0 auto; width: 100%; }
+.cash-summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 6px; }
+.cash-stat { background: #fff; border: 1px solid #e2e1da; border-radius: 14px; padding: 14px 16px; box-shadow: 0 1px 3px #282c2708; }
+.cash-stat span { display: block; font-size: 9px; font-weight: 800; letter-spacing: .8px; color: #8a897f; text-transform: uppercase; }
+.cash-stat strong { display: block; font: 800 20px Manrope; color: #282c27; margin-top: 6px; white-space: nowrap; }
+.cash-stat-cash { border-top: 3px solid #d35f3e; }
+.cash-stat-yape { border-top: 3px solid #598151; }
+.cash-stat-other { border-top: 3px solid #63608d; }
+.cash-stat.grand { background: #2a2d28; border-color: #2a2d28; }
+.cash-stat.grand span { color: #cfd2c9; }
+.cash-stat.grand strong { color: #fff; }
+.cash-note { font-size: 10px; color: #8a897f; margin: 4px 2px 18px; }
+.cash-section { margin-bottom: 30px; }
+.cash-section .section-title { margin-bottom: 12px; }
+.cash-section .section-title h1 { font: 800 20px Manrope; margin: 2px 0 0; letter-spacing: -.4px; }
+.cash-card { display: flex; align-items: center; gap: 14px; background: #fff; border: 1px solid #e2e1da; border-radius: 14px; padding: 13px 16px; margin-bottom: 10px; box-shadow: 0 1px 3px #282c2708; transition: box-shadow .15s, border-color .15s; }
+.cash-card:hover { border-color: #cfcec6; box-shadow: 0 3px 10px #282c2712; }
+.cash-card-num { width: 44px; height: 44px; flex: none; border-radius: 12px; background: #f5ded6; color: #b95135; display: grid; place-items: center; font: 800 15px Manrope; }
+.cash-card-num.yape { background: #e2eee0; color: #598151; }
+.cash-card-info { flex: 1; min-width: 0; }
+.cash-card-info strong { display: block; font: 700 12px Manrope; color: #282c27; }
+.cash-card-info small { display: block; font-size: 10px; color: #8a897f; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cash-card-right { display: flex; align-items: center; gap: 12px; flex: none; }
+.cash-card-amount { font: 800 14px Manrope; color: #282c27; white-space: nowrap; }
+.cash-history-row { display: flex; align-items: center; gap: 12px; background: #fff; border: 1px solid #e2e1da; border-radius: 12px; padding: 11px 16px; margin-bottom: 8px; }
+.cash-history-row.rejected { opacity: .65; }
+.cash-history-row .method-chip { flex: none; }
+.cash-history-row .pay-state { margin-left: auto; flex: none; }
+
+@media (max-width: 900px) {
+  .cash-summary { grid-template-columns: repeat(2, 1fr); }
+}
+@media (max-width: 560px) {
+  .cashier-main { padding: 14px 12px 80px; }
+  .cash-summary { grid-template-columns: 1fr 1fr; gap: 8px; }
+  .cash-stat { padding: 11px 12px; border-radius: 12px; }
+  .cash-stat strong { font-size: 16px; }
+  .cash-card { flex-wrap: wrap; gap: 10px; padding: 12px; }
+  .cash-card-num { width: 38px; height: 38px; font-size: 13px; }
+  .cash-card-right { width: 100%; justify-content: space-between; }
+  .cash-history-row { flex-wrap: wrap; padding: 10px 12px; }
+  .cash-history-row .cash-card-info { flex: 1 1 100%; order: 3; }
+  .cash-history-row .method-chip { order: 1; }
+  .cash-history-row .cash-card-amount { order: 2; margin-left: auto; }
+  .cash-history-row .pay-state { order: 4; margin-left: 0; }
+}
+
 .cash-table tbody td { padding: 12px 16px; border-bottom: 1px solid #ecebe5; color: #4a4b46; vertical-align: middle; }
 .cash-table tbody tr:last-child td { border-bottom: 0; }
 .cash-table tbody tr:hover td { background: #f8f6f0; }
