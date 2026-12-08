@@ -359,3 +359,23 @@
   .client-bg::before, .client-bg::after, .login-screen::before, .login-screen::after,
   .login-card::before { animation: none; }
 }
+
+/* Cronómetro del pedido en el panel del cliente */
+.order-timer { display: inline-flex; align-items: center; gap: 6px; font-size: 10px; font-weight: 800; color: #b65337; background: #fdf0e9; border: 1px solid #f0d9cc; border-radius: 8px; padding: 5px 9px; margin-top: 4px; }
+.order-timer.done { color: #4d8252; background: #edf5ea; border-color: #d6e6d2; }
+.order-timer svg { flex: none; }
+
+/* Platos del pedido en el panel del mozo */
+.request-items { list-style: none; margin: 8px 0 0; padding: 0; }
+.request-items li { font-size: 10px; color: #4a4b46; padding: 3px 0; }
+.request-items li b { color: #282c27; font-weight: 800; margin-right: 4px; }
+
+/* Platos del pedido en el panel de caja */
+.cash-order-items { list-style: none; margin: 7px 0 0; padding: 0; }
+.cash-order-items li { font-size: 10px; color: #6a6b64; padding: 2px 0; }
+.cash-order-items li b { color: #282c27; font-weight: 800; margin-right: 4px; }
+
+/* Botón amarillo de descarga de ticket (panel del cliente) */
+.ticket-download { display: flex; align-items: center; justify-content: center; gap: 7px; width: 100%; border: 0; background: #f5c33b; color: #4a3a10; border-radius: 10px; padding: 11px; font-size: 11px; font-weight: 800; cursor: pointer; margin-top: 10px; transition: filter .15s; }
+.ticket-download:hover { filter: brightness(1.05); }
+.ticket-download:active { transform: scale(.98); }

@@ -63,6 +63,58 @@ function startOfMonth(): number { const d = new Date(); d.setDate(1); d.setHours
 
 const fmtMoney = (n: number) => `S/ ${n.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 
+// Cronómetro en vivo: corre desde que se tomó el pedido y se detiene
+// cuando el mozo confirma la entrega (deliveredAt). Se redibuja cada segundo.
+function OrderTimer({ order }: { order: Order }) {
+  const [now, setNow] = useState(() => Date.now())
+  const stopped = order.deliveredAt !== null
+  useEffect(() => {
+    if (stopped) return
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [stopped])
+  const end = order.deliveredAt ?? now
+  const elapsed = Math.max(0, end - (order.createdAt || end))
+  const mins = Math.floor(elapsed / 60000)
+  const secs = Math.floor((elapsed % 60000) / 1000)
+  return <span className={`order-timer ${stopped ? 'done' : ''}`}>
+    <Icon name="clock" size={12} />
+    {stopped ? `Entregado en ${mins} min ${secs} s` : `Esperando: ${mins}:${String(secs).padStart(2, '0')}`}
+  </span>
+}
+
+// Ticket de compra descargable: texto plano con los platos, cantidades,
+// precios y total. El cliente lo guarda en su celular sin imprimir.
+function downloadTicket(order: Order, tableNumber: string, priceMap: Map<string, number>): void {
+  const line = '--------------------------------'
+  const rows = order.items.map((i) => {
+    const price = priceMap.get(i.productId) ?? 0
+    return `${String(i.quantity).padStart(2, ' ')} x ${i.name.padEnd(20).slice(0, 20)} S/ ${(price * i.quantity).toFixed(2)}`
+  })
+  const total = order.items.reduce((s, i) => s + (priceMap.get(i.productId) ?? 0) * i.quantity, 0)
+  const text = [
+    '        CASA MISTI',
+    '     Ticket de compra',
+    line,
+    `Mesa: ${tableNumber}`,
+    `Pedido: #${order.id.slice(-4)}`,
+    `Fecha: ${new Date(order.createdAt).toLocaleString('es-PE')}`,
+    line,
+    'CANT PRODUCTO            IMPORTE',
+    ...rows,
+    line,
+    `TOTAL: S/ ${total.toFixed(2)}`,
+    line,
+    '   Gracias por su visita',
+  ].join('\n')
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `ticket-mesa-${tableNumber}-${order.id.slice(-4)}.txt`
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
 // ==================================================================
 // PANELES DE OPERACIÓN
 // ==================================================================
@@ -998,8 +1050,9 @@ function CashierApp({ role }: { role: Role }) {
           return <article className="cash-card" key={o.id}>
             <div className="cash-card-num">{table?.number ?? '?'}</div>
             <div className="cash-card-info">
-              <strong>Pedido #{o.id.slice(-4)}</strong>
+              <strong>Pedido #{o.id.slice(-4)} · Mesa {table?.number ?? '?'}</strong>
               <small>{o.items.reduce((s, i) => s + i.quantity, 0)} productos · {new Date(o.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</small>
+              <ul className="cash-order-items">{o.items.map((item, i) => <li key={i}><b>{item.quantity}×</b> {item.name}</li>)}</ul>
             </div>
             <div className="cash-card-right">
               <span className="cash-card-amount">{total > 0 ? fmtMoney(total) : 'Al cobrar'}</span>
@@ -1127,7 +1180,9 @@ function WaiterApp({ role }: { role: Role }) {
           const table = tables.find((t) => t.id === o.tableId)
           return <article className="service-request" key={o.id} style={{ background: '#f2f8f0' }}>
             <div className="request-table" style={{ background: '#587c53' }}><span>MESA</span><strong>{table?.number ?? '?'}</strong></div>
-            <div className="request-detail"><div><span className="request-state" style={{ background: '#e1efe2', color: '#4d8252' }}><i />Pedido listo</span><time><Icon name="clock" size={13} />{new Date(o.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</time></div><h3>#{o.id.slice(-4)} · {o.items.reduce((s, i) => s + i.quantity, 0)} productos</h3>{o.notes && <p>"{o.notes}"</p>}</div>
+            <div className="request-detail"><div><span className="request-state" style={{ background: '#e1efe2', color: '#4d8252' }}><i />Pedido listo</span><time><Icon name="clock" size={13} />{new Date(o.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</time></div><h3>#{o.id.slice(-4)} · Mesa {table?.number ?? '?'}</h3>
+            <ul className="request-items">{o.items.map((item, i) => <li key={i}><b>{item.quantity}×</b> {item.name}{item.note ? ` — ${item.note}` : ''}</li>)}</ul>
+            {o.notes && <p>"{o.notes}"</p>}</div>
             <div className="request-actions"><button className="complete-request" onClick={() => handleDeliver(o.id)}><Icon name="check" /> Marcar entregado</button></div>
           </article>
         })}
@@ -1336,8 +1391,12 @@ function ClientApp({ role }: { role: Role }) {
     {tab === 'orders' && <div className="client-page"><p className="eyebrow">MESA {selectedTableNumber}</p><h1>Mis pedidos</h1>
       {orders.length === 0 ? <div className="empty-requests"><div><Icon name="bag" /></div><h3>Aún no tienes pedidos</h3><p>Cuando envíes un pedido, podrás seguir su estado aquí.</p></div> :
       orders.map((o) => <div className="client-order-card" key={o.id} style={{ marginBottom: 10 }}><div><span>PEDIDO #{o.id.slice(-4)}</span><b>{ORDER_STATUS_INFO[o.status][0]}</b></div>
+        <OrderTimer order={o} />
         <ul style={{ listStyle: 'none', padding: 0, margin: '12px 0' }}>{o.items.map((item, i) => <li key={i} style={{ fontSize: 11, padding: '4px 0' }}><b>{item.quantity}×</b> {item.name}</li>)}</ul>
         <div className="order-total"><span>{o.items.reduce((s, i) => s + i.quantity, 0)} productos</span><strong>S/ {orderTotal(o).toFixed(2)}</strong></div>
+        <button className="ticket-download" onClick={() => downloadTicket(o, selectedTableNumber, savedPriceMap)}>
+          <Icon name="download" size={14} /> Descargar ticket
+        </button>
       </div>)}
       {myRequests.filter((r) => r.status !== 'done').length > 0 && <>
         <h3 style={{ fontSize: 12, margin: '20px 0 8px' }}>Tus solicitudes de atención</h3>
