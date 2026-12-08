@@ -871,8 +871,7 @@ function KitchenApp({ role }: { role: Role }) {
     return () => { unsubO(); unsubT() }
   }, [])
 
-  const pendingOrders = orders.filter((o) => o.status === 'pending_review')
-  const newOrders = orders.filter((o) => o.status === 'accepted')
+  const newOrders = orders.filter((o) => ['pending_review', 'accepted'].includes(o.status))
   const prepOrders = orders.filter((o) => o.status === 'preparing')
   const readyOrders = orders.filter((o) => o.status === 'ready')
 
@@ -892,7 +891,6 @@ function KitchenApp({ role }: { role: Role }) {
       <div className="kitchen-summary"><div><p className="eyebrow">COCINA EN VIVO</p><h1>Buen servicio, equipo.</h1></div></div>
       {loading ? <div className="loading-state"><div className="login-spinner" /><p>Cargando pedidos…</p></div> :
       <div className="kanban">{[
-        { title: 'Por aceptar', items: pendingOrders, color: 'new', action: 'Aceptar pedido', next: 'accepted' as const },
         { title: 'Aceptados', items: newOrders, color: 'new', action: 'Comenzar a preparar', next: 'preparing' as const },
         { title: 'En preparación', items: prepOrders, color: 'prep', action: 'Marcar como listo', next: 'ready' as const },
         { title: 'Listos para entregar', items: readyOrders, color: 'ready', action: null, next: null },
