@@ -4,7 +4,6 @@ import { LogoutButton } from './components/LogoutButton'
 import { useAuth } from './lib/auth'
 import { firebaseInitError } from './lib/firebase'
 import { LoginScreen } from './components/LoginScreen'
-import { AttendanceCheckIn } from './components/AttendanceCheckIn'
 import type { IconName, Role, PanelType, MenuItem, Category, TableInfo, Order, ServiceRequest, OrderItem, Payment, Expense, Review, AttendanceRecord, Employee, ExpenseCategory, ReviewKind, ReviewStatus } from './types'
 import { ROLE_LABELS } from './types'
 import {
@@ -23,8 +22,7 @@ import {
 
 const adminNav = [
   ['dashboard', 'Vista general', 'grid'], ['products', 'Productos', 'bag'],
-  ['employees', 'Equipo y permisos', 'users'], ['attendance', 'Asistencia', 'calendar'],
-  ['reports', 'Ventas y reportes', 'chart'],
+  ['employees', 'Equipo y permisos', 'users'], ['reports', 'Ventas y reportes', 'chart'],
   ['reviews', 'Reseñas privadas', 'message'], ['tables', 'Mesas y QR', 'table'],
   ['expenses', 'Gastos e insumos', 'wallet'],
 ] as const
@@ -214,10 +212,10 @@ function AdminDashboard() {
 
   const priceMap = useMemo(() => new Map(products.map((p) => [p.id, p.price])), [products])
   const topProducts = useMemo(() => {
-    const sales = new Map<string, { id: string; name: string; units: number; total: number }>()
+    const sales = new Map<string, { name: string; units: number; total: number }>()
     for (const o of orders.filter((o) => ['delivered', 'paid'].includes(o.status))) {
       for (const item of o.items) {
-        const entry = sales.get(item.productId) ?? { id: item.productId, name: item.name, units: 0, total: 0 }
+        const entry = sales.get(item.productId) ?? { name: item.name, units: 0, total: 0 }
         entry.units += item.quantity
         entry.total += (priceMap.get(item.productId) ?? 0) * item.quantity
         sales.set(item.productId, entry)
@@ -225,7 +223,6 @@ function AdminDashboard() {
     }
     return [...sales.values()].sort((a, b) => b.units - a.units).slice(0, 3)
   }, [orders, priceMap])
-  const imageMap = useMemo(() => new Map(products.map((p) => [p.id, p.imageUrl])), [products])
 
   // Métodos de pago calculados desde datos reales, con soporte
   // para cualquier método (no solo efectivo/Yape).
@@ -236,26 +233,6 @@ function AdminDashboard() {
   }, [paidPayments])
   const totalPaidAll = methodTotals.reduce((s, [, v]) => s + v, 0)
   const METHOD_LABELS: Record<string, string> = { cash: 'Efectivo', yape: 'Yape' }
-
-  // Estadísticas comparativas: hoy, ayer, semana y mes (en vivo).
-  const yesterday = today - 86400000
-  const week = startOfWeek()
-  const month = startOfMonth()
-  const periodStats = useMemo(() => {
-    const paid = paidPayments
-    const sum = (from: number, to?: number) => paid
-      .filter((p) => p.createdAt >= from && (to === undefined || p.createdAt < to))
-      .reduce((s, p) => s + p.amount, 0)
-    const todayTotal = sum(today)
-    const yesterdayTotal = sum(yesterday, today)
-    const weekTotal = sum(week)
-    const monthTotal = sum(month)
-    const diff = yesterdayTotal > 0 ? Math.round(((todayTotal - yesterdayTotal) / yesterdayTotal) * 100) : null
-    const units = (from: number) => orders.filter((o) => o.createdAt >= from && ['delivered', 'paid'].includes(o.status))
-      .reduce((s, o) => s + o.items.reduce((n, i) => n + i.quantity, 0), 0)
-    return { todayTotal, yesterdayTotal, weekTotal, monthTotal, diff, unitsToday: units(today), unitsMonth: units(month) }
-  }, [paidPayments, orders, today, yesterday, week, month])
-  const starProduct = topProducts[0]
 
   return <div className="dashboard">
     <ErrorBanner message={listenerError} onClose={() => setListenerError(null)} />
@@ -283,18 +260,8 @@ function AdminDashboard() {
       </article>
       <article className="panel top-products">
         <div className="panel-head"><div><p className="eyebrow">MENÚ</p><h2>Más vendidos</h2></div></div>
-        {starProduct && <div className="star-banner"><Icon name="chart" size={14}/><span>Esta semana el más pedido es <strong>{starProduct.name}</strong> con {starProduct.units} platos vendidos.</span></div>}
         {topProducts.length === 0 ? <div className="empty-state"><p>Aún no hay ventas registradas.</p></div> :
-        topProducts.map((d, i) => <div className="product-rank" key={d.name}><b>0{i+1}</b><img src={imageMap.get(d.id) || '/assets/chaufa.png'}/><div><strong>{d.name}</strong><span>{d.units} unidades · {fmtMoney(d.total)}</span></div><em>{fmtMoney(d.total)}</em></div>)}
-      </article>
-      <article className="panel stats-panel">
-        <div className="panel-head"><div><p className="eyebrow">RESUMEN</p><h2>Estadísticas de venta</h2></div></div>
-        <div className="stat-cells">
-          <div className="stat-cell accent"><span>HOY</span><strong>{fmtMoney(periodStats.todayTotal)}</strong><small>{periodStats.diff === null ? `${periodStats.unitsToday} platos` : periodStats.diff >= 0 ? `+${periodStats.diff}% vs ayer` : `${periodStats.diff}% vs ayer`}</small></div>
-          <div className="stat-cell"><span>AYER</span><strong>{fmtMoney(periodStats.yesterdayTotal)}</strong><small>{fmtMoney(periodStats.yesterdayTotal)} cobrados</small></div>
-          <div className="stat-cell"><span>ESTA SEMANA</span><strong>{fmtMoney(periodStats.weekTotal)}</strong><small>{paidPayments.filter((p) => p.createdAt >= week).length} cobros</small></div>
-          <div className="stat-cell"><span>ESTE MES</span><strong>{fmtMoney(periodStats.monthTotal)}</strong><small>{periodStats.unitsMonth} platos vendidos</small></div>
-        </div>
+        topProducts.map((d, i) => <div className="product-rank" key={d.name}><b>0{i+1}</b><img src="/assets/chaufa.png"/><div><strong>{d.name}</strong><span>{d.units} unidades</span></div><em>{fmtMoney(d.total)}</em></div>)}
       </article>
       <article className="panel payment-split">
         <div className="panel-head"><div><p className="eyebrow">COBROS</p><h2>Métodos de pago</h2></div></div>
@@ -723,92 +690,6 @@ function EmployeesView() {
   </div>
 }
 
-function AttendanceView() {
-  const [attendance, setAttendance] = useState<AttendanceRecord[]>([])
-  const [employees, setEmployees] = useState<Employee[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [photo, setPhoto] = useState<AttendanceRecord | null>(null)
-
-  useEffect(() => {
-    const unsubA = subscribeAttendance((records) => { setAttendance(records); setLoading(false) }, setError)
-    const unsubE = subscribeEmployees(setEmployees, setError)
-    return () => { unsubA(); unsubE() }
-  }, [])
-
-  const today = new Date().toLocaleDateString('en-CA')
-  const todayRecords = attendance.filter((a) => a.date === today)
-  const week = startOfWeek()
-  const weekRecords = attendance.filter((a) => a.checkInAt >= week)
-
-  const rows = employees.map((emp) => {
-    const rec = todayRecords.find((r) => r.employeeId === emp.uid)
-    const weekCount = weekRecords.filter((r) => r.employeeId === emp.uid).length
-    return { emp, rec, weekCount }
-  })
-  const unlinked = todayRecords.filter((r) => !employees.some((e) => e.uid === r.employeeId))
-
-  return <div className="module-view">
-    <div className="module-toolbar">
-      <div className="summary-pills">
-        <span><i className="free"/>{todayRecords.length} registros hoy</span>
-        <span><i className="busy"/>{todayRecords.filter((r) => !r.checkOutAt).length} en el local ahora</span>
-      </div>
-    </div>
-    <ErrorBanner message={error ?? null} onClose={() => setError(null)} />
-    {loading ? <div className="loading-state"><div className="login-spinner"/><p>Cargando asistencia…</p></div> :
-    <>
-    <div className="table-card">
-      <div className="data-row data-head" style={{ gridTemplateColumns: '1.4fr 1fr 1fr 1fr .9fr' }}><span>TRABAJADOR</span><span>FOTO DE ENTRADA</span><span>ENTRADA</span><span>SALIDA</span><span>ESTADO</span></div>
-      {rows.length === 0 ? <div className="empty-state"><p>No hay trabajadores registrados.</p></div> :
-      rows.map(({ emp, rec, weekCount }) => {
-        const late = rec ? new Date(rec.checkInAt).getHours() >= 9 : false
-        return <div className="data-row" key={emp.uid} style={{ gridTemplateColumns: '1.4fr 1fr 1fr 1fr .9fr' }}>
-          <span className="product-cell"><span><strong>{emp.fullName || 'Sin nombre'}</strong><small>{ROLE_LABELS[emp.role]} · {weekCount} días esta semana</small></span></span>
-          <span>{rec?.checkInPhoto
-            ? <button className="thumb-button" onClick={() => setPhoto(rec)}><img src={rec.checkInPhoto} alt="Foto de entrada"/></button>
-            : <span className="no-photo">—</span>}</span>
-          <span>{rec ? new Date(rec.checkInAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' }) : '—'}</span>
-          <span>{rec?.checkOutAt ? new Date(rec.checkOutAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' }) : '—'}</span>
-          <span>{!rec ? <span className="status-badge free"><i/>Sin registrar</span>
-            : rec.checkOutAt ? <span className="status-badge ready"><i/>Terminó</span>
-            : <span className={`status-badge ${late ? 'prep' : 'busy'}`}><i/>{late ? 'Llegó tarde' : 'Trabajando'}</span>}</span>
-        </div>
-      })}
-      {unlinked.map((r) => <div className="data-row" key={r.id} style={{ gridTemplateColumns: '1.4fr 1fr 1fr 1fr .9fr' }}>
-        <span className="product-cell"><span><strong>{r.employeeName || 'Personal no vinculado'}</strong><small>{r.employeeId}</small></span></span>
-        <span>{r.checkInPhoto ? <button className="thumb-button" onClick={() => setPhoto(r)}><img src={r.checkInPhoto} alt="Foto de entrada"/></button> : <span className="no-photo">—</span>}</span>
-        <span>{new Date(r.checkInAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</span>
-        <span>{r.checkOutAt ? new Date(r.checkOutAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' }) : '—'}</span>
-        <span>{r.checkOutAt ? <span className="status-badge ready"><i/>Terminó</span> : <span className="status-badge busy"><i/>Trabajando</span>}</span>
-      </div>)}
-    </div>
-
-    <div className="panel" style={{ padding: 19 }}>
-      <div className="panel-head"><div><p className="eyebrow">HISTORIAL</p><h2>Últimos registros</h2></div><span className="live"><i/> {attendance.length} en total</span></div>
-      {attendance.length === 0 ? <div className="empty-state"><p>Sin registros de asistencia todavía.</p></div> :
-      attendance.slice(0, 8).map((r) => {
-        const hours = r.checkOutAt ? ((r.checkOutAt - r.checkInAt) / 3600000).toFixed(1) : null
-        return <div className="attendance-row" key={r.id}>
-          {r.checkInPhoto ? <img className="attendance-thumb" src={r.checkInPhoto} alt=""/> : <div className="attendance-thumb placeholder">—</div>}
-          <div><strong>{r.employeeName || 'Personal'} · {r.date}</strong><span>Entrada {new Date(r.checkInAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}{r.checkOutAt ? ` · salida ${new Date(r.checkOutAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}` : ' · en curso'}</span></div>
-          <time>{hours ? `${hours} h` : 'En curso'}</time>
-        </div>
-      })}
-    </div>
-    </>}
-    {photo?.checkInPhoto && <div className="modal-backdrop" onClick={() => setPhoto(null)}>
-      <div className="product-form-modal photo-modal" onClick={(e) => e.stopPropagation()}>
-        <div className="form-modal-head"><h2>Foto de entrada</h2><button className="modal-close" onClick={() => setPhoto(null)}><Icon name="close" size={18}/></button></div>
-        <div className="photo-modal-body">
-          <img src={photo.checkInPhoto} alt="Foto de entrada"/>
-          <p><strong>{photo.employeeName || 'Personal'}</strong> · {new Date(photo.checkInAt).toLocaleString('es-PE', { day: '2-digit', month: 'long', hour: '2-digit', minute: '2-digit' })}</p>
-        </div>
-      </div>
-    </div>}
-  </div>
-}
-
 function EmployeeForm({ onClose }: { onClose: () => void }) {
   const [fullName, setFullName] = useState('')
   const [email, setEmail] = useState('')
@@ -1020,10 +901,10 @@ function AdminApp({ role }: { role: Role }) {
   return <div className="admin-shell">
     <aside className="sidebar"><Logo /><div className="restaurant-chip"><div>CM</div><span><small>RESTAURANTE</small><strong>Casa Misti</strong></span><b>⌄</b></div>
       <nav><p>GESTIÓN</p>{adminNav.map(([id, label, icon]) => <button className={view === id ? 'active' : ''} onClick={() => setView(id)} key={id}><Icon name={icon as IconName} /><span>{label}</span></button>)}</nav>
-      <div className="sidebar-bottom"><div className="help-card"><strong>Centro de ayuda</strong><span>¿Necesitas asistencia?</span><button>Contactar soporte</button></div></div>
+      <div className="sidebar-bottom"><button><Icon name="settings" />Configuración</button><div className="help-card"><strong>Centro de ayuda</strong><span>¿Necesitas asistencia?</span><button>Contactar soporte</button></div></div>
     </aside>
     <main className="admin-main"><TopBar title={current?.[1] || 'Vista general'} subtitle={subtitle} />
-      <div className="admin-content">{view === 'dashboard' ? <AdminDashboard /> : view === 'products' ? <ProductsView /> : view === 'tables' ? <TablesView /> : view === 'expenses' ? <ExpensesView /> : view === 'employees' ? <EmployeesView /> : view === 'attendance' ? <AttendanceView /> : view === 'reports' ? <ReportsView /> : view === 'reviews' ? <ReviewsView /> : null}</div>
+      <div className="admin-content">{view === 'dashboard' ? <AdminDashboard /> : view === 'products' ? <ProductsView /> : view === 'tables' ? <TablesView /> : view === 'expenses' ? <ExpensesView /> : view === 'employees' ? <EmployeesView /> : view === 'reports' ? <ReportsView /> : view === 'reviews' ? <ReviewsView /> : null}</div>
     </main>
     <LogoutButton role={role} />
   </div>
@@ -1060,7 +941,6 @@ function KitchenApp({ role }: { role: Role }) {
     <main className="kitchen-main">
       <ErrorBanner message={error || actionError} onClose={() => { setError(null); setActionError(null) }} />
       <div className="kitchen-summary"><div><p className="eyebrow">COCINA EN VIVO</p><h1>Buen servicio, equipo.</h1></div></div>
-      <AttendanceCheckIn />
       {loading ? <div className="loading-state"><div className="login-spinner" /><p>Cargando pedidos…</p></div> :
       <div className="kanban">{[
         { title: 'Aceptados', items: newOrders, color: 'new', action: 'Comenzar a preparar', next: 'preparing' as const },
@@ -1159,7 +1039,6 @@ function CashierApp({ role }: { role: Role }) {
         <article className="cash-stat grand"><span>Total cobrado hoy</span><strong>{fmtMoney(cashToday + yapeToday + otherToday)}</strong></article>
       </section>
       <p className="cash-note">Los totales se actualizan solos con cada cobro registrado.</p>
-      <AttendanceCheckIn />
 
       <section className="cash-section">
         <div className="section-title"><div><p className="eyebrow">CUENTAS ABIERTAS</p><h1>Mesas por cobrar</h1></div><span className="live"><i /> {dueOrders.length} pendientes</span></div>
@@ -1308,7 +1187,6 @@ function WaiterApp({ role }: { role: Role }) {
           </article>
         })}
       </section>}
-      <AttendanceCheckIn />
       <div className="waiter-layout"><section className="request-feed"><div className="feed-head"><div><i /><h2>Solicitudes activas</h2><b>{active.length}</b></div><span>Actualizado ahora</span></div>
         {loading ? <div className="loading-state"><div className="login-spinner" /><p>Cargando…</p></div> :
         active.length === 0 ? <div className="empty-requests"><div><Icon name="check" /></div><h3>Todo está atendido</h3><p>Las nuevas solicitudes aparecerán aquí en tiempo real.</p></div> :

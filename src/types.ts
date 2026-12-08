@@ -185,7 +185,6 @@ export interface AttendanceRecord {
   employeeId: string
   employeeName: string
   date: string
-  checkInPhoto: string | null
   checkInAt: number
   checkOutAt: number | null
 }
