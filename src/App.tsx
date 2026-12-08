@@ -4,6 +4,7 @@ import { LogoutButton } from './components/LogoutButton'
 import { useAuth } from './lib/auth'
 import { firebaseInitError } from './lib/firebase'
 import { LoginScreen } from './components/LoginScreen'
+import { AttendanceCheckIn } from './components/AttendanceCheckIn'
 import type { IconName, Role, PanelType, MenuItem, Category, TableInfo, Order, ServiceRequest, OrderItem, Payment, Expense, Review, AttendanceRecord, Employee, ExpenseCategory, ReviewKind, ReviewStatus } from './types'
 import { ROLE_LABELS } from './types'
 import {
@@ -22,9 +23,9 @@ import {
 
 const adminNav = [
   ['dashboard', 'Vista general', 'grid'], ['products', 'Productos', 'bag'],
-  ['employees', 'Equipo y permisos', 'users'], ['reports', 'Ventas y reportes', 'chart'],
-  ['reviews', 'Reseñas privadas', 'message'], ['tables', 'Mesas y QR', 'table'],
-  ['expenses', 'Gastos e insumos', 'wallet'],
+  ['employees', 'Equipo y permisos', 'users'], ['attendance', 'Asistencia', 'calendar'],
+  ['reports', 'Ventas y reportes', 'chart'], ['reviews', 'Reseñas privadas', 'message'],
+  ['tables', 'Mesas y QR', 'table'], ['expenses', 'Gastos e insumos', 'wallet'],
 ] as const
 
 function Logo({ compact = false }: { compact?: boolean }) {
@@ -169,17 +170,25 @@ function AdminDashboard() {
   }, [])
 
   const today = startOfToday()
+  const yesterday = today - 86400000
+  const week = startOfWeek()
+  const month = startOfMonth()
   const paidPayments = payments.filter((p) => p.status === 'paid')
   const todayPayments = paidPayments.filter((p) => p.createdAt >= today)
   const salesToday = todayPayments.reduce((sum, p) => sum + p.amount, 0)
+  const salesYesterday = paidPayments.filter((p) => p.createdAt >= yesterday && p.createdAt < today).reduce((s, p) => s + p.amount, 0)
+  const salesWeek = paidPayments.filter((p) => p.createdAt >= week).reduce((s, p) => s + p.amount, 0)
+  const salesMonth = paidPayments.filter((p) => p.createdAt >= month).reduce((s, p) => s + p.amount, 0)
   const todayOrders = orders.filter((o) => o.createdAt >= today)
   const activeOrders = orders.filter((o) => !['paid', 'cancelled'].includes(o.status))
   const busyTables = tables.filter((t) => t.status !== 'free').length
   const avgTicket = todayPayments.length > 0 ? salesToday / todayPayments.length : 0
   const expensesToday = expenses.filter((e) => e.createdAt >= today).reduce((s, e) => s + e.total, 0)
+  const expensesMonth = expenses.filter((e) => e.createdAt >= month).reduce((s, e) => s + e.total, 0)
   const pendingReviews = reviews.filter((r) => r.status !== 'resuelto').length
   const workingNow = attendance.filter((a) => !a.checkOutAt).length
   const lowStockProducts = products.filter((p) => !p.isAvailable).length
+  const salesDelta = salesYesterday > 0 ? Math.round((salesToday - salesYesterday) / salesYesterday * 100) : null
 
   const metrics = [
     ['Ventas de hoy', fmtMoney(salesToday), `${todayPayments.length} pagos`, 'spark-a'],
@@ -211,11 +220,12 @@ function AdminDashboard() {
   })
 
   const priceMap = useMemo(() => new Map(products.map((p) => [p.id, p.price])), [products])
+  const imgMap = useMemo(() => new Map(products.map((p) => [p.id, p.imageUrl])), [products])
   const topProducts = useMemo(() => {
-    const sales = new Map<string, { name: string; units: number; total: number }>()
+    const sales = new Map<string, { name: string; units: number; total: number; productId: string }>()
     for (const o of orders.filter((o) => ['delivered', 'paid'].includes(o.status))) {
       for (const item of o.items) {
-        const entry = sales.get(item.productId) ?? { name: item.name, units: 0, total: 0 }
+        const entry = sales.get(item.productId) ?? { name: item.name, units: 0, total: 0, productId: item.productId }
         entry.units += item.quantity
         entry.total += (priceMap.get(item.productId) ?? 0) * item.quantity
         sales.set(item.productId, entry)
@@ -245,6 +255,16 @@ function AdminDashboard() {
         <div className={`mini-spark ${m[3]}`}><i/><i/><i/><i/><i/><i/><i/><i/></div>
       </article>)}
     </section>
+    <section className="period-strip">
+      <article className="period-card">
+        <span>HOY</span><strong>{fmtMoney(salesToday)}</strong>
+        <small>{salesDelta === null ? `${todayPayments.length} cobros` : <span className={salesDelta >= 0 ? 'delta up' : 'delta down'}>{salesDelta >= 0 ? '▲' : '▼'} {Math.abs(salesDelta)}% vs ayer</span>}</small>
+      </article>
+      <article className="period-card"><span>AYER</span><strong>{fmtMoney(salesYesterday)}</strong></article>
+      <article className="period-card"><span>ESTA SEMANA</span><strong>{fmtMoney(salesWeek)}</strong></article>
+      <article className="period-card"><span>ESTE MES</span><strong>{fmtMoney(salesMonth)}</strong>
+        <small>Gastos: {fmtMoney(expensesMonth)}</small></article>
+    </section>
     <section className="dashboard-grid">
       <article className="panel sales-panel">
         <div className="panel-head"><div><p className="eyebrow">RENDIMIENTO</p><h2>Ventas de la semana</h2></div></div>
@@ -261,7 +281,7 @@ function AdminDashboard() {
       <article className="panel top-products">
         <div className="panel-head"><div><p className="eyebrow">MENÚ</p><h2>Más vendidos</h2></div></div>
         {topProducts.length === 0 ? <div className="empty-state"><p>Aún no hay ventas registradas.</p></div> :
-        topProducts.map((d, i) => <div className="product-rank" key={d.name}><b>0{i+1}</b><img src="/assets/chaufa.png"/><div><strong>{d.name}</strong><span>{d.units} unidades</span></div><em>{fmtMoney(d.total)}</em></div>)}
+        topProducts.map((d, i) => <div className="product-rank" key={d.productId}><b>0{i+1}</b><img src={imgMap.get(d.productId) || '/assets/chaufa.png'}/><div><strong>{d.name}</strong><span>{d.units} unidades · {fmtMoney(d.total)}</span></div><em>{i === 0 ? 'N.º 1' : i === 1 ? 'N.º 2' : 'N.º 3'}</em></div>)}
       </article>
       <article className="panel payment-split">
         <div className="panel-head"><div><p className="eyebrow">COBROS</p><h2>Métodos de pago</h2></div></div>
@@ -690,6 +710,68 @@ function EmployeesView() {
   </div>
 }
 
+function AttendanceView() {
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>([])
+  const [employees, setEmployees] = useState<Employee[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [range, setRange] = useState<'today' | 'week' | 'all'>('today')
+
+  useEffect(() => {
+    const unsubA = subscribeAttendance((items) => { setAttendance(items); setLoading(false) }, setError)
+    const unsubE = subscribeEmployees(setEmployees, setError)
+    return () => { unsubA(); unsubE() }
+  }, [])
+
+  const today = startOfToday()
+  const week = startOfWeek()
+  const filtered = attendance.filter((a) => range === 'today' ? a.checkInAt >= today : range === 'week' ? a.checkInAt >= week : true)
+  const todayRecords = attendance.filter((a) => a.checkInAt >= today)
+  const workingNow = todayRecords.filter((r) => !r.checkOutAt).length
+  const totalHours = filtered.reduce((s, r) => s + (r.checkOutAt ? (r.checkOutAt - r.checkInAt) / 3600000 : 0), 0)
+
+  return <div className="module-view">
+    <div className="module-toolbar">
+      <div className="summary-pills">
+        <span><i className="free"/>{workingNow} trabajando ahora</span>
+        <span><i className="busy"/>{todayRecords.length} registros hoy</span>
+        <span><i className="busy"/>{totalHours.toFixed(1)} h en el período</span>
+      </div>
+      <div className="summary-pills">
+        {(['today', 'week', 'all'] as const).map((r) => <button key={r} className={`filter-button ${range === r ? 'active' : ''}`} style={range === r ? { background: '#2a2d28', color: 'white', borderColor: '#2a2d28' } : {}} onClick={() => setRange(r)}>
+          {r === 'today' ? 'Hoy' : r === 'week' ? 'Semana' : 'Todo'}
+        </button>)}
+      </div>
+    </div>
+    <ErrorBanner message={error} onClose={() => setError(null)} />
+    {loading ? <div className="loading-state"><div className="login-spinner"/><p>Cargando asistencia…</p></div> :
+    filtered.length === 0 ? <div className="empty-state"><p>Sin registros de asistencia en este período. Cada trabajador registra su entrada y salida con una foto desde su panel.</p></div> :
+    <div className="attendance-grid">
+      {filtered.map((r) => {
+        const emp = employees.find((e) => e.uid === r.employeeId)
+        const hours = r.checkOutAt ? ((r.checkOutAt - r.checkInAt) / 3600000).toFixed(1) : null
+        const late = new Date(r.checkInAt).getHours() >= 9
+        return <article className="attendance-card" key={r.id}>
+          <img className="attendance-photo" src={r.checkInPhotoUrl || '/assets/chaufa.png'} alt={`Foto de entrada de ${r.employeeName}`} />
+          <div className="attendance-info">
+            <strong>{r.employeeName || emp?.fullName || 'Trabajador'}</strong>
+            <small>{emp ? ROLE_LABELS[emp.role] : 'Personal'}</small>
+            <span className="attendance-times">
+              <span>Entrada {new Date(r.checkInAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</span>
+              <span>{r.checkOutAt ? `Salida ${new Date(r.checkOutAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}` : 'Aún trabajando'}</span>
+            </span>
+          </div>
+          <div className="attendance-meta">
+            <span className={`status-badge ${late ? 'prep' : 'ready'}`}><i/>{late ? 'Tardío' : 'Puntual'}</span>
+            {r.checkOutPhotoUrl && <img className="attendance-photo mini" src={r.checkOutPhotoUrl} alt="Foto de salida" />}
+            <em>{hours ? `${hours} h` : 'En curso'}</em>
+          </div>
+        </article>
+      })}
+    </div>}
+  </div>
+}
+
 function EmployeeForm({ onClose }: { onClose: () => void }) {
   const [fullName, setFullName] = useState('')
   const [email, setEmail] = useState('')
@@ -901,10 +983,10 @@ function AdminApp({ role }: { role: Role }) {
   return <div className="admin-shell">
     <aside className="sidebar"><Logo /><div className="restaurant-chip"><div>CM</div><span><small>RESTAURANTE</small><strong>Casa Misti</strong></span><b>⌄</b></div>
       <nav><p>GESTIÓN</p>{adminNav.map(([id, label, icon]) => <button className={view === id ? 'active' : ''} onClick={() => setView(id)} key={id}><Icon name={icon as IconName} /><span>{label}</span></button>)}</nav>
-      <div className="sidebar-bottom"><button><Icon name="settings" />Configuración</button><div className="help-card"><strong>Centro de ayuda</strong><span>¿Necesitas asistencia?</span><button>Contactar soporte</button></div></div>
+      <div className="sidebar-bottom"><div className="help-card"><strong>Centro de ayuda</strong><span>¿Necesitas asistencia?</span><button>Contactar soporte</button></div></div>
     </aside>
     <main className="admin-main"><TopBar title={current?.[1] || 'Vista general'} subtitle={subtitle} />
-      <div className="admin-content">{view === 'dashboard' ? <AdminDashboard /> : view === 'products' ? <ProductsView /> : view === 'tables' ? <TablesView /> : view === 'expenses' ? <ExpensesView /> : view === 'employees' ? <EmployeesView /> : view === 'reports' ? <ReportsView /> : view === 'reviews' ? <ReviewsView /> : null}</div>
+      <div className="admin-content">{view === 'dashboard' ? <AdminDashboard /> : view === 'products' ? <ProductsView /> : view === 'tables' ? <TablesView /> : view === 'expenses' ? <ExpensesView /> : view === 'employees' ? <EmployeesView /> : view === 'attendance' ? <AttendanceView /> : view === 'reports' ? <ReportsView /> : view === 'reviews' ? <ReviewsView /> : null}</div>
     </main>
     <LogoutButton role={role} />
   </div>

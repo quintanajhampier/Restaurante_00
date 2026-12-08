@@ -658,12 +658,14 @@ export async function createEmployeeRecord(fullName: string, email: string, role
 }
 
 /**
- * Registra entrada del trabajador autenticado. Idempotente por
- * fecha: si ya existe un registro abierto del día, no duplica.
+ * Registra entrada del trabajador autenticado con foto obligatoria
+ * (selfie tomada en el local). Idempotente por fecha: si ya existe
+ * un registro abierto del día, no duplica.
  */
-export async function checkIn(): Promise<void> {
+export async function checkIn(photoUrl: string, photoPublicId: string): Promise<void> {
   const uid = auth.currentUser?.uid
   if (!uid) throw new Error('No hay usuario autenticado.')
+  if (!photoUrl) throw new Error('La foto de asistencia es obligatoria.')
   const today = new Date().toLocaleDateString('en-CA') // YYYY-MM-DD en zona local
   const q = query(collection(db, 'attendance'), where('employeeId', '==', uid), where('date', '==', today))
   const existing = await getDocs(q)
@@ -675,24 +677,31 @@ export async function checkIn(): Promise<void> {
     employeeId: uid,
     employeeName: name,
     date: today,
+    checkInPhotoUrl: photoUrl,
+    checkInPhotoPublicId: photoPublicId,
     checkInAt: serverTimestamp(),
     checkOutAt: null,
   })
 }
 
 /**
- * Registra salida sobre el registro abierto del día.
+ * Registra salida sobre el registro abierto del día, con foto.
  */
-export async function checkOut(): Promise<void> {
+export async function checkOut(photoUrl: string, photoPublicId: string): Promise<void> {
   const uid = auth.currentUser?.uid
   if (!uid) throw new Error('No hay usuario autenticado.')
+  if (!photoUrl) throw new Error('La foto de salida es obligatoria.')
   const today = new Date().toLocaleDateString('en-CA')
   const q = query(collection(db, 'attendance'), where('employeeId', '==', uid), where('date', '==', today))
   const open = await getDocs(q)
   if (open.empty) throw new Error('No tienes una entrada registrada hoy.')
   const record = open.docs.find((d) => !d.data().checkOutAt)
   if (!record) throw new Error('Ya registraste tu salida hoy.')
-  await updateDoc(record.ref, { checkOutAt: serverTimestamp() })
+  await updateDoc(record.ref, {
+    checkOutAt: serverTimestamp(),
+    checkOutPhotoUrl: photoUrl,
+    checkOutPhotoPublicId: photoPublicId,
+  })
 }
 
 export function subscribeAttendance(onData: (records: AttendanceRecord[]) => void, onError?: (msg: string) => void): Unsubscribe {
@@ -705,6 +714,8 @@ export function subscribeAttendance(onData: (records: AttendanceRecord[]) => voi
           employeeId: data.employeeId ?? '',
           employeeName: data.employeeName ?? '',
           date: data.date ?? '',
+          checkInPhotoUrl: data.checkInPhotoUrl ?? '',
+          checkOutPhotoUrl: data.checkOutPhotoUrl ?? '',
           checkInAt: data.checkInAt?.toMillis?.() ?? 0,
           checkOutAt: data.checkOutAt?.toMillis?.() ?? null,
         }

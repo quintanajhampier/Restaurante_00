@@ -303,21 +303,27 @@ service cloud.firestore {
 
       allow create: if isStaff()
         && isActiveStaff()
-        && request.resource.data.keys().hasOnly(['employeeId', 'employeeName', 'date', 'checkInAt', 'checkOutAt'])
+        && request.resource.data.keys().hasOnly(['employeeId', 'employeeName', 'date', 'checkInPhotoUrl', 'checkInPhotoPublicId', 'checkInAt', 'checkOutAt'])
         && request.resource.data.employeeId == request.auth.uid
         && request.resource.data.employeeName is string
         && request.resource.data.date is string
         && request.resource.data.date.size() == 10
+        && request.resource.data.checkInPhotoUrl is string
+        && request.resource.data.checkInPhotoUrl.matches('https://res\\.cloudinary\\.com/.*')
+        && request.resource.data.checkInPhotoPublicId is string
         && request.resource.data.checkInAt == request.time
         && request.resource.data.checkOutAt == null;
 
-      // Solo marcar salida sobre un registro propio abierto.
+      // Solo marcar salida sobre un registro propio abierto (con foto).
       allow update: if (isStaff()
           && isActiveStaff()
           && resource.data.employeeId == request.auth.uid
           && resource.data.checkOutAt == null
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['checkOutAt'])
-          && request.resource.data.checkOutAt == request.time)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['checkOutAt', 'checkOutPhotoUrl', 'checkOutPhotoPublicId'])
+          && request.resource.data.checkOutAt == request.time
+          && request.resource.data.checkOutPhotoUrl is string
+          && request.resource.data.checkOutPhotoUrl.matches('https://res\\.cloudinary\\.com/.*')
+          && request.resource.data.checkOutPhotoPublicId is string)
         || (isAdminLevel() && isActiveStaff());
 
       allow delete: if isAdminLevel() && isActiveStaff();
