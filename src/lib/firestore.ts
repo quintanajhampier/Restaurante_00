@@ -658,10 +658,10 @@ export async function createEmployeeRecord(fullName: string, email: string, role
 }
 
 /**
- * Registra entrada del trabajador autenticado. Idempotente por
- * fecha: si ya existe un registro abierto del día, no duplica.
+ * Registra entrada del trabajador autenticado con foto de verificación
+ * (selfie tomada en el local). Idempotente por fecha.
  */
-export async function checkIn(): Promise<void> {
+export async function checkIn(photoUrl: string): Promise<void> {
   const uid = auth.currentUser?.uid
   if (!uid) throw new Error('No hay usuario autenticado.')
   const today = new Date().toLocaleDateString('en-CA') // YYYY-MM-DD en zona local
@@ -675,6 +675,7 @@ export async function checkIn(): Promise<void> {
     employeeId: uid,
     employeeName: name,
     date: today,
+    checkInPhoto: photoUrl,
     checkInAt: serverTimestamp(),
     checkOutAt: null,
   })
@@ -705,6 +706,7 @@ export function subscribeAttendance(onData: (records: AttendanceRecord[]) => voi
           employeeId: data.employeeId ?? '',
           employeeName: data.employeeName ?? '',
           date: data.date ?? '',
+          checkInPhoto: data.checkInPhoto ?? null,
           checkInAt: data.checkInAt?.toMillis?.() ?? 0,
           checkOutAt: data.checkOutAt?.toMillis?.() ?? null,
         }
