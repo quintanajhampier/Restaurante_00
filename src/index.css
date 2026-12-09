@@ -363,6 +363,7 @@
 /* Cronómetro del pedido en el panel del cliente */
 .order-timer { display: inline-flex; align-items: center; gap: 6px; font-size: 10px; font-weight: 800; color: #b65337; background: #fdf0e9; border: 1px solid #f0d9cc; border-radius: 8px; padding: 5px 9px; margin-top: 4px; }
 .order-timer.done { color: #4d8252; background: #edf5ea; border-color: #d6e6d2; }
+.order-timer.late { color: #b3261e; background: #fbeae8; border-color: #eccfcb; }
 .order-timer svg { flex: none; }
 
 /* Platos del pedido en el panel del mozo */

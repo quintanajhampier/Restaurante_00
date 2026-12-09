@@ -10,7 +10,7 @@ import {
   subscribeProducts, subscribeAvailableProducts, subscribeCategories,
   subscribeTables, subscribeOrders, subscribeClientOrders, subscribeServiceRequests,
   createProduct, updateProduct, deleteProduct, createCategory, deleteCategory,
-  createTable, updateTableStatus, deleteTable,
+  createTable, deleteTable,
   createOrder, updateOrderStatus,
   createServiceRequest, updateServiceRequestStatus,
   subscribePayments, verifyPayment, registerCashPayment, createPayment,
@@ -81,6 +81,33 @@ function OrderTimer({ order }: { order: Order }) {
     <Icon name="clock" size={12} />
     {stopped ? `Entregado en ${mins} min ${secs} s` : `Esperando: ${mins}:${String(secs).padStart(2, '0')}`}
   </span>
+}
+
+// Cronómetro de cocina: cuenta cuánto tiempo lleva el pedido en demora
+// desde que se tomó, y se congela cuando cocina lo marca como listo.
+function KitchenTimer({ order }: { order: Order }) {
+  const [now, setNow] = useState(() => Date.now())
+  const running = !['ready', 'delivered', 'paid', 'cancelled'].includes(order.status)
+  useEffect(() => {
+    if (!running) return
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [running])
+  const end = running ? now : (order.preparedAt ?? now)
+  const elapsed = Math.max(0, end - (order.createdAt || end))
+  const mins = Math.floor(elapsed / 60000)
+  const secs = Math.floor((elapsed % 60000) / 1000)
+  const late = running && mins >= 15
+  return <span className={`order-timer ${late ? 'late' : ''} ${!running ? 'done' : ''}`}>
+    <Icon name="clock" size={12} />
+    {running ? `Demorado: ${mins}:${String(secs).padStart(2, '0')}` : `Listo en ${mins} min`}
+  </span>
+}
+
+// Mesas con pedido activo (no pagado ni cancelado): ocupadas.
+// Al quedar pagado, la mesa vuelve a estar disponible.
+function activeTableIds(orders: Order[]): Set<string> {
+  return new Set(orders.filter((o) => o.tableId && !['paid', 'cancelled'].includes(o.status)).map((o) => o.tableId))
 }
 
 // Ticket de compra descargable en PDF: mesa, número de pedido, fecha,
@@ -210,7 +237,8 @@ function AdminDashboard() {
   const salesToday = todayPayments.reduce((sum, p) => sum + p.amount, 0)
   const todayOrders = orders.filter((o) => o.createdAt >= today)
   const activeOrders = orders.filter((o) => !['paid', 'cancelled'].includes(o.status))
-  const busyTables = tables.filter((t) => t.status !== 'free').length
+  const busyIds = activeTableIds(orders)
+  const busyTables = tables.filter((t) => busyIds.has(t.id)).length
   const avgTicket = todayPayments.length > 0 ? salesToday / todayPayments.length : 0
   const expensesToday = expenses.filter((e) => e.createdAt >= today).reduce((s, e) => s + e.total, 0)
   const pendingReviews = reviews.filter((r) => r.status !== 'resuelto').length
@@ -481,6 +509,7 @@ function ProductForm({ product, categories, onClose }: { product: MenuItem | nul
 
 function TablesView() {
   const [tables, setTables] = useState<TableInfo[]>([])
+  const [orders, setOrders] = useState<Order[]>([])
   const [loading, setLoading] = useState(true)
   const [showForm, setShowForm] = useState(false)
   const [newNumber, setNewNumber] = useState('')
@@ -488,10 +517,15 @@ function TablesView() {
 
   useEffect(() => {
     const unsub = subscribeTables((items) => { setTables(items); setLoading(false) })
-    return () => unsub()
+    const unsubO = subscribeOrders(setOrders)
+    return () => { unsub(); unsubO() }
   }, [])
 
   const statusLabels: Record<TableInfo['status'], string> = { free: 'Disponible', busy: 'Ocupada', prep: 'En preparación', ready: 'Pedido listo', due: 'Cuenta pendiente' }
+  // Estado automático: la mesa está ocupada mientras tenga un pedido
+  // activo y vuelve a estar disponible en cuanto queda pagado.
+  const occupied = activeTableIds(orders)
+  const effectiveStatus = (t: TableInfo): TableInfo['status'] => occupied.has(t.id) ? 'busy' : t.status
 
   const handleCreate = async () => {
     if (!newNumber.trim()) return
@@ -504,8 +538,8 @@ function TablesView() {
   return <div className="module-view">
     <div className="module-toolbar">
       <div className="summary-pills">
-        <span><i className="free"/>{tables.filter((t) => t.status === 'free').length} disponibles</span>
-        <span><i className="busy"/>{tables.filter((t) => t.status !== 'free').length} ocupadas</span>
+        <span><i className="free"/>{tables.filter((t) => effectiveStatus(t) === 'free').length} disponibles</span>
+        <span><i className="busy"/>{tables.filter((t) => effectiveStatus(t) !== 'free').length} ocupadas</span>
       </div>
       <button className="primary" onClick={() => setShowForm(true)}><Icon name="plus"/> Nueva mesa</button>
     </div>
@@ -517,16 +551,9 @@ function TablesView() {
         </div>
       </div>
       <strong>{t.number}</strong>
-      <span className={`status-badge ${t.status}`}><i/>{statusLabels[t.status]}</span>
+      <span className={`status-badge ${effectiveStatus(t)}`}><i/>{statusLabels[effectiveStatus(t)]}</span>
       <div className="table-meta"><span>Asientos <b>{t.seats}</b></span></div>
       <div className="fake-qr">{Array.from({ length: 25 }).map((_, i) => <i key={i} className={(i * 7) % 4 === 0 || [0, 1, 5, 6, 18, 19, 23, 24].includes(i) ? 'dark' : ''} />)}</div>
-      <select className="tile-action-select" value={t.status} onChange={(e) => updateTableStatus(t.id, e.target.value as TableInfo['status'])}>
-        <option value="free">Disponible</option>
-        <option value="busy">Ocupada</option>
-        <option value="prep">En preparación</option>
-        <option value="ready">Pedido listo</option>
-        <option value="due">Cuenta pendiente</option>
-      </select>
     </article>)}</div>}
     {showForm && <div className="modal-backdrop" onClick={() => setShowForm(false)}>
       <div className="product-form-modal" onClick={(e) => e.stopPropagation()}>
@@ -991,6 +1018,7 @@ function KitchenApp({ role }: { role: Role }) {
             return <article className="order-card" key={o.id}>
             <div className="order-top"><div><span>PEDIDO</span><strong>#{o.id.slice(-4)}</strong></div><span className="table-number">Mesa {table?.number ?? '?'}</span></div>
             <div className="order-time"><Icon name="clock" size={15} /><span>{new Date(o.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</span></div>
+            <KitchenTimer order={o} />
             <ul>{o.items.map((item, i) => <li key={i}><b>{item.quantity}×</b><span>{item.name}{item.note ? ` — ${item.note}` : ''}</span></li>)}</ul>
             {o.notes && <div className="order-note"><strong>NOTA</strong><span>{o.notes}</span></div>}
             {col.action && col.next
