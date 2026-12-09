@@ -3,17 +3,10 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // ============================================================
-    // FUNCIONES DE VALIDACIÓN
-    // ============================================================
-
-    function isStaff() {
-      return request.auth != null && !request.auth.token.firebase.sign_in_provider.contains('anonymous');
-    }
-
-    function isClient() {
-      return request.auth != null && request.auth.token.firebase.sign_in_provider.contains('anonymous');
-    }
+    // El personal es quien TIENE registro en /employees (con sesión de
+    // correo). El cliente es cualquier usuario autenticado SIN registro
+    // de empleado: cubre al anónimo (sin correo) y al que entra con
+    // correo (cliente frecuente o registrado).
 
     function getRole() {
       return get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.role;
@@ -191,7 +184,7 @@ service cloud.firestore {
             && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.clientId == request.auth.uid
             && request.resource.data.amount is number
             && request.resource.data.amount > 0
-            && request.resource.data.method in ['cash', 'yape']
+            && request.resource.data.method in ['cash', 'yape', 'other']
             && request.resource.data.status in ['pending', 'pending_verification']
             && request.resource.data.verifiedBy == null
             && request.resource.data.verifiedAt == null
