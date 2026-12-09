@@ -306,7 +306,20 @@ export async function updateOrderStatus(id: string, status: Order['status']): Pr
   if (status === 'ready') update.preparedAt = serverTimestamp()
   if (status === 'delivered') update.deliveredAt = serverTimestamp()
   try {
-    await updateDoc(doc(db, 'orders', id), update)
+    await runTransaction(db, async (tx) => {
+      const orderRef = doc(db, 'orders', id)
+      const orderSnap = await tx.get(orderRef)
+      if (!orderSnap.exists()) throw new Error('El pedido no existe.')
+      // Al aceptar cocina, la mesa queda ocupada: los demás clientes
+      // ya no pueden sentarse en ella desde su pantalla.
+      if (status === 'accepted') {
+        const tableId = orderSnap.data().tableId
+        if (typeof tableId === 'string' && tableId) {
+          tx.update(doc(db, 'tables', tableId), { status: 'busy' })
+        }
+      }
+      tx.update(orderRef, update)
+    })
   } catch (err) {
     throw orderError(err)
   }
@@ -471,6 +484,8 @@ export async function registerCashPayment(orderId: string, method: 'cash' | 'yap
         createdAt: serverTimestamp(),
       })
       tx.update(orderRef, { status: 'paid' })
+      // La cuenta quedó saldada: la mesa vuelve a estar disponible.
+      if (order.tableId) tx.update(doc(db, 'tables', order.tableId), { status: 'free' })
     })
   } catch (err) {
     if (err instanceof Error && err.message.includes('ya está pagado')) throw err
@@ -504,7 +519,13 @@ export async function verifyPayment(id: string, status: 'paid' | 'rejected'): Pr
 
       if (status === 'paid' && typeof payment.orderId === 'string') {
         const orderRef = doc(db, 'orders', payment.orderId)
+        const orderSnap = await tx.get(orderRef)
         tx.update(orderRef, { status: 'paid' })
+        // Pago verificado: la mesa vuelve a estar disponible.
+        const tableId = orderSnap.data()?.tableId
+        if (typeof tableId === 'string' && tableId) {
+          tx.update(doc(db, 'tables', tableId), { status: 'free' })
+        }
       }
     })
   } catch (err) {

@@ -1476,9 +1476,13 @@ function ClientApp({ role }: { role: Role }) {
         <h1>Selecciona tu mesa</h1>
         <p className="page-intro">Escanea el QR de tu mesa o elige el número para empezar a pedir.</p>
         <div className="table-selector">
-          {tables.map((t) => <button key={t.id} className="table-select-btn" onClick={() => setSelectedTable(t.id)}>
-            <strong>{t.number}</strong><span>{t.seats} asientos</span>
-          </button>)}
+          {tables.map((t) => {
+            const occupied = t.status === 'busy'
+            return <button key={t.id} className={`table-select-btn ${occupied ? 'occupied' : ''}`} disabled={occupied} onClick={() => setSelectedTable(t.id)}>
+              <strong>{t.number}</strong>
+              <span>{occupied ? 'Ocupada' : `${t.seats} asientos`}</span>
+            </button>
+          })}
         </div>
       </div>
       <LogoutButton role={role} />

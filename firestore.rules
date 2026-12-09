@@ -227,7 +227,15 @@ service cloud.firestore {
 
     match /tables/{tableId} {
       allow read: if isClient() || isActiveStaff();
-      allow create, update, delete: if isAdminLevel() && isActiveStaff();
+      // El personal activo puede cambiar SOLO el campo de estado
+      // (ocupada/libre): cocina la marca ocupada al aceptar el
+      // pedido y caja la libera al cobrar. Ningún otro campo de la
+      // mesa es editable por roles operativos.
+      allow update: if isAdminLevel() && isActiveStaff()
+        || (hasAnyRole(['kitchen', 'cashier', 'waiter']) && isActiveStaff()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+          && request.resource.data.status in ['free', 'busy', 'prep', 'ready', 'due']);
+      allow create, delete: if isAdminLevel() && isActiveStaff();
     }
 
     // ============================================================
