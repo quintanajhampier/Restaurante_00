@@ -14,6 +14,7 @@ import type { Auth } from 'firebase/auth'
 import { auth as authNullable, db as dbNullable, firebaseInitError } from './firebase'
 import type { AuthUser, Role, StaffRole, PanelType } from '../types'
 import { roleCanAccessPanel } from '../types'
+import { clearClientVisit } from './clientSession'
 
 // La app solo usa estas instancias cuando Firebase está inicializado;
 // con configuración faltante se muestra la pantalla de error y no se llega aquí.
@@ -244,6 +245,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async () => {
     setError(null)
     if (!auth) return
+    // El cliente sin correo no deja rastro de su visita en el
+    // dispositivo: al cerrar sesión se borra la mesa guardada.
+    if (auth.currentUser?.isAnonymous) clearClientVisit()
     await signOut(auth)
   }, [])
 

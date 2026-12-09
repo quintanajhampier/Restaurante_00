@@ -19,6 +19,7 @@ import {
   subscribeEmployees, subscribeAttendance, checkIn, checkOut,
   updateEmployeeStatus, createEmployeeRecord,
 } from './lib/firestore'
+import { saveClientVisit, getClientVisit, clearClientVisit } from './lib/clientSession'
 
 const adminNav = [
   ['dashboard', 'Vista general', 'grid'], ['products', 'Productos', 'bag'],
@@ -1318,6 +1319,9 @@ function ClientApp({ role }: { role: Role }) {
   const [reviewError, setReviewError] = useState<string | null>(null)
   // Sincronizar estado de solicitudes con la mesa seleccionada
   const [myRequests, setMyRequests] = useState<ServiceRequest[]>([])
+  // Persistencia de visita: al reabrir la app se restaura la mesa
+  // guardada y, si hay un pedido activo, se abre directo en Pedidos.
+  const [restored, setRestored] = useState(false)
 
   useEffect(() => {
     const unsubP = subscribeAvailableProducts((items) => { setProducts(items); setLoading(false) }, setOrderError)
@@ -1335,6 +1339,46 @@ function ClientApp({ role }: { role: Role }) {
       setMyRequests(reqs.filter((r) => r.clientId === clientUid))
     })
   }, [clientUid])
+
+  // Restaurar la visita guardada una sola vez, cuando ya hay mesas
+  // cargadas para validar que la mesa guardada todavía exista.
+  useEffect(() => {
+    if (restored || !clientUid || tables.length === 0) return
+    setRestored(true)
+    const visit = getClientVisit()
+    if (!visit || visit.uid !== clientUid) return
+    if (!tables.some((t) => t.id === visit.tableId)) {
+      clearClientVisit()
+      return
+    }
+    setSelectedTable(visit.tableId)
+  }, [restored, clientUid, tables])
+
+  // Con la mesa restaurada, si ya tiene un pedido activo se abre
+  // directo en la pestaña Pedidos para verlo en tiempo real.
+  const tabAutoSet = useRef(false)
+  useEffect(() => {
+    if (tabAutoSet.current || !restored || !selectedTable || orders.length === 0) return
+    tabAutoSet.current = true
+    if (orders.some((o) => !['paid', 'cancelled'].includes(o.status))) setTab('orders')
+  }, [restored, selectedTable, orders])
+
+  // Guardar la mesa elegida y limpiar la visita al quedar pagado.
+  // El cliente sin correo no ve historial: al pagar se borra todo
+  // rastro de la visita en este dispositivo.
+  useEffect(() => {
+    if (!clientUid || !selectedTable) return
+    saveClientVisit({ uid: clientUid, tableId: selectedTable, startedAt: Date.now() })
+  }, [clientUid, selectedTable])
+
+  // Limpiar la visita solo cuando termina de verdad: algún pedido del
+  // cliente quedó pagado o cancelado y ya no hay ninguno activo.
+  useEffect(() => {
+    if (!clientUid || !selectedTable) return
+    const visitEnded = orders.some((o) => ['paid', 'cancelled'].includes(o.status))
+    const hasActiveOrder = orders.some((o) => !['paid', 'cancelled'].includes(o.status))
+    if (visitEnded && !hasActiveOrder) clearClientVisit()
+  }, [clientUid, selectedTable, orders])
 
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0)
   const cartTotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0)
