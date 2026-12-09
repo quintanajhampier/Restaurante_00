@@ -83,36 +83,72 @@ function OrderTimer({ order }: { order: Order }) {
   </span>
 }
 
-// Ticket de compra descargable: texto plano con los platos, cantidades,
-// precios y total. El cliente lo guarda en su celular sin imprimir.
-function downloadTicket(order: Order, tableNumber: string, priceMap: Map<string, number>): void {
-  const line = '--------------------------------'
-  const rows = order.items.map((i) => {
-    const price = priceMap.get(i.productId) ?? 0
-    return `${String(i.quantity).padStart(2, ' ')} x ${i.name.padEnd(20).slice(0, 20)} S/ ${(price * i.quantity).toFixed(2)}`
-  })
+// Ticket de compra descargable en PDF: mesa, número de pedido, fecha,
+// platos con cantidades, precios y total. Se genera en el celular del
+// cliente, sin imprimir papel.
+async function downloadTicket(order: Order, tableNumber: string, priceMap: Map<string, number>): Promise<void> {
+  const { jsPDF } = await import('jspdf')
+  const doc = new jsPDF({ unit: 'mm', format: [80, 180] })
+  const width = 80
+  const margin = 8
+  let y = 12
+
+  const center = (text: string, size: number, bold = false) => {
+    doc.setFont('helvetica', bold ? 'bold' : 'normal')
+    doc.setFontSize(size)
+    doc.text(text, width / 2, y, { align: 'center' })
+    y += size * 0.45 + 1.5
+  }
+  const left = (text: string, size = 8, bold = false) => {
+    doc.setFont('helvetica', bold ? 'bold' : 'normal')
+    doc.setFontSize(size)
+    doc.text(text, margin, y)
+    y += size * 0.45 + 1.5
+  }
+
+  center('CASA MISTI', 14, true)
+  center('Ticket de compra', 9)
+  y += 1
+  doc.setDrawColor(180)
+  doc.line(margin, y, width - margin, y)
+  y += 4
+
+  left(`Mesa: ${tableNumber}`, 9, true)
+  left(`Pedido: #${order.id.slice(-4)}`, 9, true)
+  left(`Fecha: ${new Date(order.createdAt).toLocaleString('es-PE')}`)
+  y += 1
+  doc.line(margin, y, width - margin, y)
+  y += 4
+
+  for (const item of order.items) {
+    const price = priceMap.get(item.productId) ?? 0
+    doc.setFont('helvetica', 'bold')
+    doc.setFontSize(9)
+    doc.text(`${item.quantity}× ${item.name}`, margin, y)
+    doc.setFont('helvetica', 'normal')
+    doc.text(`S/ ${(price * item.quantity).toFixed(2)}`, width - margin, y, { align: 'right' })
+    y += 5
+    if (item.note) {
+      doc.setFontSize(7)
+      doc.text(`Nota: ${item.note}`, margin + 3, y)
+      y += 4
+    }
+  }
+
+  y += 1
+  doc.line(margin, y, width - margin, y)
+  y += 4
   const total = order.items.reduce((s, i) => s + (priceMap.get(i.productId) ?? 0) * i.quantity, 0)
-  const text = [
-    '        CASA MISTI',
-    '     Ticket de compra',
-    line,
-    `Mesa: ${tableNumber}`,
-    `Pedido: #${order.id.slice(-4)}`,
-    `Fecha: ${new Date(order.createdAt).toLocaleString('es-PE')}`,
-    line,
-    'CANT PRODUCTO            IMPORTE',
-    ...rows,
-    line,
-    `TOTAL: S/ ${total.toFixed(2)}`,
-    line,
-    '   Gracias por su visita',
-  ].join('\n')
-  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }))
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `ticket-mesa-${tableNumber}-${order.id.slice(-4)}.txt`
-  a.click()
-  URL.revokeObjectURL(url)
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(11)
+  doc.text('TOTAL', margin, y)
+  doc.text(`S/ ${total.toFixed(2)}`, width - margin, y, { align: 'right' })
+  y += 6
+  doc.line(margin, y, width - margin, y)
+  y += 5
+  center('Gracias por su visita', 8)
+
+  doc.save(`ticket-mesa-${tableNumber}-${order.id.slice(-4)}.pdf`)
 }
 
 // ==================================================================
@@ -1394,7 +1430,7 @@ function ClientApp({ role }: { role: Role }) {
         <OrderTimer order={o} />
         <ul style={{ listStyle: 'none', padding: 0, margin: '12px 0' }}>{o.items.map((item, i) => <li key={i} style={{ fontSize: 11, padding: '4px 0' }}><b>{item.quantity}×</b> {item.name}</li>)}</ul>
         <div className="order-total"><span>{o.items.reduce((s, i) => s + i.quantity, 0)} productos</span><strong>S/ {orderTotal(o).toFixed(2)}</strong></div>
-        <button className="ticket-download" onClick={() => downloadTicket(o, selectedTableNumber, savedPriceMap)}>
+        <button className="ticket-download" onClick={() => { void downloadTicket(o, selectedTableNumber, savedPriceMap) }}>
           <Icon name="download" size={14} /> Descargar ticket
         </button>
       </div>)}

@@ -2,6 +2,8 @@ import { createContext, useContext, useEffect, useState, useCallback, type React
 import {
   onAuthStateChanged,
   signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  updateProfile,
   signInAnonymously,
   signOut,
   sendPasswordResetEmail,
@@ -23,6 +25,8 @@ interface AuthContextValue {
   loading: boolean
   error: string | null
   loginStaff: (email: string, password: string, panel: PanelType) => Promise<void>
+  loginClientEmail: (email: string, password: string) => Promise<void>
+  registerClient: (email: string, password: string, name: string) => Promise<void>
   loginClient: () => Promise<void>
   logout: () => Promise<void>
   resetPassword: (email: string) => Promise<void>
@@ -31,16 +35,16 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined)
 
-async function fetchUserRole(uid: string): Promise<Role | null> {
+// Devuelve el rol del personal, 'inactive' si el registro existe pero
+// está desactivado, o null si no hay registro de empleado (cliente).
+async function fetchUserRole(uid: string): Promise<StaffRole | 'inactive' | null> {
   const employeeDoc = await getDoc(doc(db, 'employees', uid))
-  if (employeeDoc.exists()) {
-    const data = employeeDoc.data()
-    if (data.role && data.status === 'active') {
-      return data.role as StaffRole
-    }
-    return null
+  if (!employeeDoc.exists()) return null
+  const data = employeeDoc.data()
+  if (data.role && data.status === 'active') {
+    return data.role as StaffRole
   }
-  return null
+  return 'inactive'
 }
 
 const ROLE_TO_DEFAULT_PANEL: Record<StaffRole, PanelType> = {
@@ -83,17 +87,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       try {
         const role = await fetchUserRole(firebaseUser.uid)
-        if (!role || role === 'client') {
+        if (role === 'inactive') {
           await signOut(auth)
-          setError('Tu cuenta no tiene un rol asignado o está inactiva. Contacta al propietario.')
+          setError('Tu cuenta está inactiva. Contacta al propietario.')
           setUser(null)
-        } else {
+        } else if (role) {
           setUser({
             uid: firebaseUser.uid,
             email: firebaseUser.email,
             role,
             isAnonymous: false,
             activePanel: ROLE_TO_DEFAULT_PANEL[role as StaffRole] ?? 'admin',
+          })
+        } else {
+          // Cuenta sin registro de empleado: es un cliente con correo.
+          setUser({
+            uid: firebaseUser.uid,
+            email: firebaseUser.email,
+            role: 'client',
+            isAnonymous: false,
+            activePanel: 'client',
           })
         }
       } catch {
@@ -112,7 +125,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const credential = await signInWithEmailAndPassword(auth, email, password)
       const role = await fetchUserRole(credential.user.uid)
-      if (!role || role === 'client') {
+      if (!role || role === 'inactive') {
         await signOut(auth)
         throw new Error('Tu cuenta no tiene un rol asignado o está inactiva. Contacta al propietario.')
       }
@@ -138,6 +151,69 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setError('No existe una cuenta con este correo.')
       } else if (message.includes('auth/too-many-requests')) {
         setError('Demasiados intentos. Espera unos minutos e inténtalo de nuevo.')
+      } else if (message.includes('auth/invalid-email')) {
+        setError('El correo electrónico no es válido.')
+      } else if (message.includes('auth/network-request-failed')) {
+        setError('Sin conexión. Verifica tu internet e inténtalo de nuevo.')
+      } else {
+        setError(message)
+      }
+      throw err
+    }
+  }, [])
+
+  // Cliente frecuente: entra con su correo. Si la cuenta pertenece al
+  // personal se le indica que use su panel, no el menú del cliente.
+  const loginClientEmail = useCallback(async (email: string, password: string) => {
+    setError(null)
+    if (!auth) { setError('Firebase no está configurado.'); return }
+    try {
+      const credential = await signInWithEmailAndPassword(auth, email, password)
+      const role = await fetchUserRole(credential.user.uid)
+      if (role && role !== 'inactive') {
+        await signOut(auth)
+        throw new Error('Este correo es del personal. Usa el panel de tu área.')
+      }
+      if (role === 'inactive') {
+        await signOut(auth)
+        throw new Error('Tu cuenta está inactiva. Contacta al restaurante.')
+      }
+      // onAuthStateChanged completa la sesión como cliente.
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Error al iniciar sesión.'
+      if (message.includes('auth/invalid-credential') || message.includes('auth/wrong-password')) {
+        setError('Correo o contraseña incorrectos.')
+      } else if (message.includes('auth/user-not-found')) {
+        setError('No existe una cuenta con este correo. Crea una cuenta primero.')
+      } else if (message.includes('auth/too-many-requests')) {
+        setError('Demasiados intentos. Espera unos minutos e inténtalo de nuevo.')
+      } else if (message.includes('auth/invalid-email')) {
+        setError('El correo electrónico no es válido.')
+      } else if (message.includes('auth/network-request-failed')) {
+        setError('Sin conexión. Verifica tu internet e inténtalo de nuevo.')
+      } else {
+        setError(message)
+      }
+      throw err
+    }
+  }, [])
+
+  // Registro del cliente frecuente: crea su cuenta para que sus
+  // pedidos queden guardados con historial en futuras visitas.
+  const registerClient = useCallback(async (email: string, password: string, name: string) => {
+    setError(null)
+    if (!auth) { setError('Firebase no está configurado.'); return }
+    try {
+      const credential = await createUserWithEmailAndPassword(auth, email, password)
+      if (name.trim()) {
+        await updateProfile(credential.user, { displayName: name.trim() })
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Error al crear la cuenta.'
+      if (message.includes('auth/email-already-in-use')) {
+        setError('Ya existe una cuenta con este correo. Inicia sesión con tu contraseña.')
+      } else if (message.includes('auth/weak-password')) {
+        setError('La contraseña debe tener al menos 6 caracteres.')
       } else if (message.includes('auth/invalid-email')) {
         setError('El correo electrónico no es válido.')
       } else if (message.includes('auth/network-request-failed')) {
@@ -194,7 +270,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   return (
-    <AuthContext.Provider value={{ user, loading, error, loginStaff, loginClient, logout, resetPassword, setActivePanel }}>
+    <AuthContext.Provider value={{ user, loading, error, loginStaff, loginClientEmail, registerClient, loginClient, logout, resetPassword, setActivePanel }}>
       {children}
     </AuthContext.Provider>
   )
