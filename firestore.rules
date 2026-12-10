@@ -2,12 +2,20 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+  
 
-    // El personal es quien TIENE registro en /employees (con sesión de
-    // correo). El cliente es cualquier usuario autenticado SIN registro
-    // de empleado: cubre al anónimo (sin correo) y al que entra con
-    // correo (cliente frecuente o registrado).
+    // ============================================================
+    // FUNCIONES DE VALIDACIÓN
+    // ============================================================
 
+    function isStaff() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/employees/$(request.auth.uid));
+    }
+    function isClient() {
+      return request.auth != null
+        && !exists(/databases/$(database)/documents/employees/$(request.auth.uid));
+    }
     function getRole() {
       return get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.role;
     }
@@ -40,7 +48,7 @@ service cloud.firestore {
 
     match /employees/{uid} {
       allow read: if (isAdminLevel() && isActiveStaff())
-                   || (isStaff() && request.auth.uid == uid);
+                   || (request.auth != null && request.auth.uid == uid);
 
       allow create: if hasRole('owner')
         && request.resource.data.keys().hasOnly(['fullName', 'email', 'role', 'status', 'createdAt'])
@@ -184,7 +192,7 @@ service cloud.firestore {
             && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.clientId == request.auth.uid
             && request.resource.data.amount is number
             && request.resource.data.amount > 0
-            && request.resource.data.method in ['cash', 'yape', 'other']
+            && request.resource.data.method in ['cash', 'yape']
             && request.resource.data.status in ['pending', 'pending_verification']
             && request.resource.data.verifiedBy == null
             && request.resource.data.verifiedAt == null
@@ -227,20 +235,7 @@ service cloud.firestore {
 
     match /tables/{tableId} {
       allow read: if isClient() || isActiveStaff();
-      // El personal activo puede cambiar SOLO el campo de estado
-      // (ocupada/libre): cocina la marca ocupada al aceptar el
-      // pedido y caja la libera al cobrar. Ningún otro campo de la
-      // mesa es editable por roles operativos.
-      allow update: if isAdminLevel() && isActiveStaff()
-        || (hasAnyRole(['kitchen', 'cashier', 'waiter']) && isActiveStaff()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
-          && request.resource.data.status in ['free', 'busy', 'prep', 'ready', 'due'])
-        // El cliente SOLO puede ocupar (busy) la mesa al enviar su
-        // pedido: no puede liberarla ni tocar otros campos.
-        || (isClient()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
-          && request.resource.data.status == 'busy');
-      allow create, delete: if isAdminLevel() && isActiveStaff();
+      allow create, update, delete: if isAdminLevel() && isActiveStaff();
     }
 
     // ============================================================
@@ -359,8 +354,22 @@ service cloud.firestore {
     // DENEGACIÓN POR DEFECTO
     // ============================================================
 
-    match /{document=**} {
-      allow read, write: if false;
+    // ============================================================
+    // CLIENTES FRECUENTES — /clients/{uid}, /customers/{uid}, /users/{uid}
+    // ============================================================
+    match /clients/{uid} {
+      allow read, create, update: if isClient() && request.auth.uid == uid;
+      allow read: if isActiveStaff();
+    }
+
+    match /customers/{uid} {
+      allow read, create, update: if isClient() && request.auth.uid == uid;
+      allow read: if isActiveStaff();
+    }
+
+    match /users/{uid} {
+      allow read, create, update: if isClient() && request.auth.uid == uid;
+      allow read: if isActiveStaff();
     }
   }
 }
