@@ -8,6 +8,7 @@ const VISIT_KEY = 'casa_misti_client_visit'
 export interface ClientVisit {
   uid: string
   tableId: string
+  sessionId: string
   startedAt: number
 }
 
@@ -24,7 +25,7 @@ export function getClientVisit(): ClientVisit | null {
     const raw = localStorage.getItem(VISIT_KEY)
     if (!raw) return null
     const data = JSON.parse(raw) as Partial<ClientVisit>
-    if (typeof data.uid === 'string' && typeof data.tableId === 'string' && typeof data.startedAt === 'number') {
+    if (typeof data.uid === 'string' && typeof data.tableId === 'string' && typeof data.sessionId === 'string' && typeof data.startedAt === 'number') {
       return data as ClientVisit
     }
     return null

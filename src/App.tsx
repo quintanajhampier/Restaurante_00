@@ -4,11 +4,12 @@ import { LogoutButton } from './components/LogoutButton'
 import { useAuth } from './lib/auth'
 import { firebaseInitError } from './lib/firebase'
 import { LoginScreen } from './components/LoginScreen'
-import type { IconName, Role, PanelType, MenuItem, Category, TableInfo, Order, ServiceRequest, OrderItem, Payment, Expense, Review, AttendanceRecord, Employee, ExpenseCategory, ReviewKind, ReviewStatus } from './types'
+import type { IconName, Role, PanelType, MenuItem, Category, TableInfo, TableSession, Order, ServiceRequest, OrderItem, Payment, Expense, Review, AttendanceRecord, Employee, ExpenseCategory, ReviewKind, ReviewStatus } from './types'
 import { ROLE_LABELS } from './types'
 import {
   subscribeProducts, subscribeAvailableProducts, subscribeCategories,
-  subscribeTables, subscribeOrders, subscribeClientOrders, subscribeServiceRequests,
+  subscribeTables, subscribeSessions, ensureTableSession, closeTableSession,
+  subscribeOrders, subscribeClientOrders, subscribeServiceRequests,
   createProduct, updateProduct, deleteProduct, createCategory, deleteCategory,
   createTable, deleteTable,
   createOrder, updateOrderStatus,
@@ -1088,23 +1089,31 @@ function CashierApp({ role }: { role: Role }) {
   const [actingId, setActingId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [listenerError, setListenerError] = useState<string | null>(null)
-  const [paying, setPaying] = useState<Order | null>(null)
+  const [paying, setPaying] = useState<TableSession | null>(null)
+  const [sessions, setSessions] = useState<TableSession[]>([])
   const [payMethod, setPayMethod] = useState<'cash' | 'yape' | 'other' | null>(null)
   const [payRef, setPayRef] = useState('')
 
   useEffect(() => {
     const unsubO = subscribeOrders((items) => { setOrders(items); setLoading(false) }, setListenerError)
     const unsubT = subscribeTables(setTables, setListenerError)
+    const unsubS = subscribeSessions(setSessions, setListenerError)
     const unsubP = subscribePayments(setPayments, setListenerError)
     const unsubPr = subscribeProducts(setProducts, setListenerError)
-    return () => { unsubO(); unsubT(); unsubP(); unsubPr() }
+    return () => { unsubO(); unsubT(); unsubS(); unsubP(); unsubPr() }
   }, [])
 
-  // Los pedidos del cliente llegan sin precios (el cliente no envía
-  // precios). El importe real se calcula desde /products.
-  const priceMap = useMemo(() => new Map(products.map((p) => [p.id, p.price])), [products])
-  const orderTotal = (o: Order) => o.items.reduce((s, i) => s + (priceMap.get(i.productId) ?? 0) * i.quantity, 0)
-  const dueOrders = orders.filter((o) => ['delivered', 'pending_payment'].includes(o.status) && !payments.some((p) => p.orderId === o.id && p.status === 'paid'))
+  // Caja agrupa por SESIÓN (visita a la mesa), no por pedido: una
+  // misma visita puede tener varios pedidos de varios celulares.
+  const openSessions = useMemo(() =>
+    sessions.filter((s) => s.status === 'active'
+      && orders.some((o) => o.sessionId === s.id && !['paid', 'cancelled'].includes(o.status))),
+  [sessions, orders])
+
+  const sessionOrders = (sessionId: string) =>
+    orders.filter((o) => o.sessionId === sessionId && !['paid', 'cancelled'].includes(o.status))
+  const sessionPaid = (sessionId: string) =>
+    payments.filter((p) => p.sessionId === sessionId && p.status === 'paid').reduce((s, p) => s + p.amount, 0)
   const today = startOfToday()
   const todayPaid = payments.filter((p) => p.status === 'paid' && p.createdAt >= today)
   const cashToday = todayPaid.filter((p) => p.method === 'cash').reduce((s, p) => s + p.amount, 0)
@@ -1122,11 +1131,28 @@ function CashierApp({ role }: { role: Role }) {
     }
   }
 
-  const handleCash = async (order: Order, method: 'cash' | 'yape' | 'other', reference: string) => {
-    setActingId(order.id)
+  const handleCash = async (session: TableSession, amount: number, method: 'cash' | 'yape' | 'other', reference: string) => {
+    setActingId(session.id)
     setError(null)
     try {
-      await registerCashPayment(order.id, method, reference.trim())
+      const sOrders = sessionOrders(session.id)
+      // Un pago por pedido (el total de la visita se reparte entre los
+      // pedidos que la componen, guardando sessionId y tableId en cada
+      // pago para que el arqueo y los reportes sigan cuadrando).
+      let remaining = amount
+      for (const o of sOrders) {
+        const orderAmount = orderTotal(o)
+        const alreadyPaid = payments.filter((p) => p.orderId === o.id && p.status === 'paid').reduce((s, p) => s + p.amount, 0)
+        const outstanding = Math.max(0, orderAmount - alreadyPaid)
+        if (outstanding <= 0) continue
+        const pay = Math.min(remaining, outstanding)
+        await registerCashPayment(o.id, pay, method, reference.trim())
+        remaining -= pay
+        if (remaining <= 0.001) break
+      }
+      // Con la cuenta saldada, caja cierra la sesión: la mesa queda
+      // libre y el próximo escaneo inicia una visita nueva.
+      await closeTableSession(session.id)
       setPaying(null)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error al registrar el pago.')
@@ -1152,23 +1178,26 @@ function CashierApp({ role }: { role: Role }) {
       <p className="cash-note">Los totales se actualizan solos con cada cobro registrado.</p>
 
       <section className="cash-section">
-        <div className="section-title"><div><p className="eyebrow">CUENTAS ABIERTAS</p><h1>Mesas por cobrar</h1></div><span className="live"><i /> {dueOrders.length} pendientes</span></div>
+        <div className="section-title"><div><p className="eyebrow">CUENTAS ABIERTAS</p><h1>Mesas por cobrar</h1></div><span className="live"><i /> {openSessions.length} pendientes</span></div>
         {loading ? <div className="loading-state"><div className="login-spinner" /><p>Cargando cuentas…</p></div> :
-        dueOrders.length === 0 ? <div className="empty-requests"><div><Icon name="check" /></div><h3>Todas las cuentas están al día</h3><p>Los pedidos pendientes de pago aparecerán aquí en tiempo real.</p></div> :
-        dueOrders.map((o) => {
-          const table = tables.find((t) => t.id === o.tableId)
-          const total = orderTotal(o)
-          return <article className="cash-card" key={o.id}>
+        openSessions.length === 0 ? <div className="empty-requests"><div><Icon name="check" /></div><h3>Todas las cuentas están al día</h3><p>Las mesas con cuenta abierta aparecerán aquí en tiempo real.</p></div> :
+        openSessions.map((s) => {
+          const sOrders = sessionOrders(s.id)
+          const table = tables.find((t) => t.id === s.tableId)
+          const total = sOrders.reduce((sum, o) => sum + orderTotal(o), 0)
+          const paid = sessionPaid(s.id)
+          const balance = total - paid
+          return <article className="cash-card" key={s.id}>
             <div className="cash-card-num">{table?.number ?? '?'}</div>
             <div className="cash-card-info">
-              <strong>Pedido #{o.id.slice(-4)} · Mesa {table?.number ?? '?'}</strong>
-              <small>{o.items.reduce((s, i) => s + i.quantity, 0)} productos · {new Date(o.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</small>
-              <ul className="cash-order-items">{o.items.map((item, i) => <li key={i}><b>{item.quantity}×</b> {item.name}</li>)}</ul>
+              <strong>Mesa {table?.number ?? '?'} · {sOrders.length} pedido{sOrders.length === 1 ? '' : 's'}</strong>
+              <small>Abierta {new Date(s.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })} · Pagado {fmtMoney(paid)}</small>
+              <ul className="cash-order-items">{sOrders.map((o) => o.items.map((item, i) => <li key={`${o.id}-${i}`}><b>{item.quantity}×</b> {item.name}</li>))}</ul>
             </div>
             <div className="cash-card-right">
-              <span className="cash-card-amount">{total > 0 ? fmtMoney(total) : 'Al cobrar'}</span>
-              <button className="cash-table-pay" disabled={actingId === o.id} onClick={() => { setPaying(o); setPayMethod(null); setPayRef('') }}>
-                {actingId === o.id ? '…' : 'Cobrar'}
+              <span className="cash-card-amount">{balance > 0 ? fmtMoney(balance) : 'Saldada'}</span>
+              <button className="cash-table-pay" disabled={actingId === s.id || sOrders.length === 0} onClick={() => { setPaying(s); setPayMethod(null); setPayRef('') }}>
+                {actingId === s.id ? '…' : 'Cobrar'}
               </button>
             </div>
           </article>
@@ -1218,24 +1247,31 @@ function CashierApp({ role }: { role: Role }) {
 
       {error && <ErrorBanner message={error} onClose={() => setError(null)} />}
     </main>
-    {paying && <div className="modal-backdrop" onClick={() => actingId !== paying.id && setPaying(null)}>
+    {paying && (() => {
+      const sOrders = sessionOrders(paying.id)
+      const total = sOrders.reduce((sum, o) => sum + orderTotal(o), 0)
+      const paid = sessionPaid(paying.id)
+      const balance = Math.max(0, total - paid)
+      return <div className="modal-backdrop" onClick={() => actingId !== paying.id && setPaying(null)}>
       <div className="attention-modal" onClick={(e) => e.stopPropagation()}>
         {!payMethod ? <>
           <div className="attention-heading"><div className="attention-icon"><Icon name="cash" /></div><div><span>MESA {tables.find((t) => t.id === paying.tableId)?.number ?? '?'}</span><h2>¿Con qué pagaron?</h2></div><button onClick={() => setPaying(null)}>×</button></div>
-          <p className="attention-intro">Total a cobrar: <strong>{fmtMoney(orderTotal(paying))}</strong></p>
+          <p className="attention-intro">Total de la visita: <strong>{fmtMoney(total)}</strong>{paid > 0 && <> · Ya pagado: {fmtMoney(paid)}</>} · Por cobrar: <strong>{fmtMoney(balance)}</strong></p>
+          {sOrders.length > 1 && <p className="attention-intro">Esta visita incluye {sOrders.length} pedidos de distintos celulares.</p>}
           <button className="client-pay" onClick={() => setPayMethod('cash')}><Icon name="cash" /><div><strong>Efectivo</strong><span>Recibes el dinero directamente en caja</span></div><Icon name="arrow" /></button>
           <button className="client-pay" onClick={() => setPayMethod('yape')}><b className="yape-dot">Y</b><div><strong>Yape</strong><span>Ya te enviaron el comprobante o lo pagará ahora</span></div><Icon name="arrow" /></button>
           <button className="client-pay" onClick={() => setPayMethod('other')}><Icon name="wallet" /><div><strong>Otros</strong><span>Plin, tarjeta u otro método</span></div><Icon name="arrow" /></button>
         </> : <>
           <div className="attention-heading"><div className="attention-icon"><Icon name="check" /></div><div><span>CONFIRMAR COBRO</span><h2>{payMethod === 'cash' ? 'Pago en efectivo' : payMethod === 'yape' ? 'Pago con Yape' : 'Otro método'}</h2></div><button onClick={() => setPayMethod(null)}>×</button></div>
-          <p className="attention-intro">Se registrará un cobro de <strong>{fmtMoney(orderTotal(paying))}</strong> como pagado.</p>
+          <p className="attention-intro">Se registrará un cobro de <strong>{fmtMoney(balance)}</strong>. Al confirmar, la cuenta queda saldada y la mesa se libera.</p>
           {payMethod !== 'cash' && <label className="form-label">{payMethod === 'yape' ? 'Número de operación Yape (opcional)' : 'Referencia (opcional)'}<input className="attention-input" value={payRef} onChange={(e) => setPayRef(e.target.value)} placeholder={payMethod === 'yape' ? 'Ej. 123456789' : 'Ej. Plin, tarjeta…'} /></label>}
-          <button className="attention-submit" disabled={actingId === paying.id} onClick={() => handleCash(paying, payMethod, payRef)}>
-            {actingId === paying.id ? 'Registrando…' : 'Confirmar cobro'}
+          <button className="attention-submit" disabled={actingId === paying.id || balance <= 0} onClick={() => handleCash(paying, balance, payMethod, payRef)}>
+            {actingId === paying.id ? 'Registrando…' : 'Confirmar cobro y cerrar mesa'}
           </button>
         </>}
       </div>
-    </div>}
+    </div>
+    })()}
     <LogoutButton role={role} />
   </div>
 }
@@ -1374,6 +1410,10 @@ function ClientApp({ role }: { role: Role }) {
   // Los pedidos propios llegan por un listener en vivo: hasta el primer
   // snapshot no se puede decidir si una mesa ocupada es la propia.
   const [ordersReady, setOrdersReady] = useState(false)
+  // Sesión activa de la mesa: se resuelve al entrar y se guarda en el
+  // ref para que cada pedido confirme quede ligado a ella.
+  const sessionIdRef = useRef<string>('')
+  const [sessionReady, setSessionReady] = useState(false)
 
   useEffect(() => {
     const unsubP = subscribeAvailableProducts((items) => { setProducts(items); setLoading(false) }, setOrderError)
@@ -1402,9 +1442,10 @@ function ClientApp({ role }: { role: Role }) {
     const urlTable = new URLSearchParams(window.location.search).get('table')
     if (urlTable) {
       const table = tables.find((t) => t.id === urlTable)
-      if (table && isTableBlockedFor(table, orders, clientUid)) {
-        setBlockedTable(urlTable)
-      } else if (table) {
+      if (table) {
+        // El QR identifica la mesa: si ya tiene una sesión activa se
+        // entra a ella (varios celulares comparten la visita); si no,
+        // se crea una nueva al enviar el primer pedido.
         setSelectedTable(urlTable)
         window.history.replaceState({}, '', window.location.pathname)
       }
@@ -1436,22 +1477,44 @@ function ClientApp({ role }: { role: Role }) {
     if (orders.some((o) => !['paid', 'cancelled'].includes(o.status))) setTab('orders')
   }, [restored, selectedTable, orders])
 
-  // Guardar la mesa elegida y limpiar la visita al quedar pagado.
-  // El cliente sin correo no ve historial: al pagar se borra todo
-  // rastro de la visita en este dispositivo.
+  // Resolver la sesión activa de la mesa elegida. Al escanear el QR
+  // (o restaurar la visita guardada), Firebase busca la sesión abierta
+  // de esa mesa y la reutiliza; si no existe, la crea. Varios
+  // celulares entran así a la misma visita con pedidos independientes.
   useEffect(() => {
-    if (!clientUid || !selectedTable) return
-    saveClientVisit({ uid: clientUid, tableId: selectedTable, startedAt: Date.now() })
-  }, [clientUid, selectedTable])
+    if (!selectedTable || !clientUid) {
+      if (!selectedTable) setSessionReady(false)
+      return
+    }
+    let cancelled = false
+    setSessionReady(false)
+    ensureTableSession(selectedTable)
+      .then((s) => {
+        if (cancelled) return
+        sessionIdRef.current = s.id
+        saveClientVisit({ uid: clientUid, tableId: selectedTable, sessionId: s.id, startedAt: Date.now() })
+        setSessionReady(true)
+      })
+      .catch(() => {
+        if (!cancelled) setOrderError('No se pudo abrir la sesión de la mesa. Verifica tu conexión e intenta de nuevo.')
+      })
+    return () => { cancelled = true }
+  }, [selectedTable, clientUid])
 
-  // Limpiar la visita solo cuando termina de verdad: algún pedido del
-  // cliente quedó pagado o cancelado y ya no hay ninguno activo.
+  // Limpiar la visita local cuando la sesión de la mesa se cerró en
+  // caja: el próximo escaneo del QR iniciará una visita nueva.
   useEffect(() => {
-    if (!clientUid || !selectedTable) return
+    if (!clientUid || !selectedTable || !sessionReady) return
     const visitEnded = orders.some((o) => ['paid', 'cancelled'].includes(o.status))
     const hasActiveOrder = orders.some((o) => !['paid', 'cancelled'].includes(o.status))
-    if (visitEnded && !hasActiveOrder) clearClientVisit()
-  }, [clientUid, selectedTable, orders])
+    if (visitEnded && !hasActiveOrder) {
+      clearClientVisit()
+      sessionIdRef.current = ''
+      setSessionReady(false)
+      setSelectedTable('')
+      setTab('menu')
+    }
+  }, [clientUid, selectedTable, orders, sessionReady])
 
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0)
   const cartTotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0)
@@ -1486,7 +1549,9 @@ function ClientApp({ role }: { role: Role }) {
     setSendingOrder(true)
     setOrderError(null)
     try {
-      await createOrder(selectedTable, cart, orderNote.trim())
+      const session = await ensureTableSession(selectedTable)
+      sessionIdRef.current = session.id
+      await createOrder(selectedTable, session.id, cart, orderNote.trim())
       setCart([])
       setOrderNote('')
       setSent(false)

@@ -19,7 +19,7 @@ import { db as dbNullable, auth as authNullable } from './firebase'
 import type { Firestore } from 'firebase/firestore'
 import type { Auth } from 'firebase/auth'
 import type {
-  MenuItem, Category, TableInfo, Order, ServiceRequest, OrderItem, Payment,
+  MenuItem, Category, TableInfo, TableSession, Order, ServiceRequest, OrderItem, Payment,
   Expense, Review, AttendanceRecord, Employee, ExpenseCategory, ReviewKind, ReviewStatus,
 } from '../types'
 
@@ -33,6 +33,7 @@ function orderFromDoc(d: { id: string; data(): Record<string, unknown> }): Order
   return {
     id: d.id,
     tableId: data.tableId ?? '',
+    sessionId: data.sessionId ?? '',
     clientId: data.clientId ?? '',
     items: data.items ?? [],
     totalAmount: data.totalAmount ?? 0,
@@ -232,6 +233,98 @@ export async function deleteTable(id: string): Promise<void> {
 }
 
 // ------------------------------------------------------------------
+// SESIONES DE MESA
+// ------------------------------------------------------------------
+
+function sessionFromDoc(d: { id: string; data(): Record<string, unknown> }): TableSession {
+  const data = d.data()
+  return {
+    id: d.id,
+    tableId: data.tableId ?? '',
+    status: data.status ?? 'active',
+    createdAt: data.createdAt?.toMillis?.() ?? 0,
+    closedAt: data.closedAt?.toMillis?.() ?? null,
+  }
+}
+
+/**
+ * Devuelve la sesión activa de una mesa, creándola si no existe.
+ * Todo ocurre dentro de UNA transacción: si dos celulares escanean
+ * el mismo QR a la vez, ambos obtienen la MISMA sesión y la mesa
+ * nunca termina con dos sesiones abiertas.
+ */
+export async function ensureTableSession(tableId: string): Promise<TableSession> {
+  return runTransaction(db, async (tx) => {
+    const tableRef = doc(db, 'tables', tableId)
+    const tableSnap = await tx.get(tableRef)
+    if (!tableSnap.exists()) throw new Error('La mesa no existe.')
+
+    const activeId = tableSnap.data().activeSessionId
+    if (typeof activeId === 'string' && activeId) {
+      const sessionRef = doc(db, 'sessions', activeId)
+      const sessionSnap = await tx.get(sessionRef)
+      if (sessionSnap.exists() && sessionSnap.data().status === 'active') {
+        return sessionFromDoc(sessionSnap)
+      }
+    }
+
+    const sessionRef = doc(collection(db, 'sessions'))
+    tx.set(sessionRef, {
+      tableId,
+      status: 'active',
+      createdAt: serverTimestamp(),
+      closedAt: null,
+    })
+    tx.update(tableRef, { activeSessionId: sessionRef.id, status: 'busy' })
+    return sessionFromDoc({ id: sessionRef.id, data: () => ({ tableId, status: 'active' }) })
+  })
+}
+
+export function subscribeSessions(onData: (sessions: TableSession[]) => void, onError?: (msg: string) => void): Unsubscribe {
+  return onSnapshot(collection(db, 'sessions'),
+    (snap) => {
+      const sessions = mapSnapshot(snap, sessionFromDoc)
+      sessions.sort((a, b) => b.createdAt - a.createdAt)
+      onData(sessions)
+    },
+    (err) => {
+      console.error('[sessions] listener error:', err)
+      onError?.('No se pudieron cargar las sesiones de mesa.')
+    })
+}
+
+export async function getSession(sessionId: string): Promise<TableSession | null> {
+  const snap = await getDoc(doc(db, 'sessions', sessionId))
+  if (!snap.exists() || snap.data().status !== 'active') return null
+  return sessionFromDoc(snap)
+}
+
+/**
+ * Caja confirma el pago completo de la sesión: cierra la sesión,
+ * libera activeSessionId en la mesa y la deja disponible para que
+ * el próximo escaneo abra una sesión nueva.
+ */
+export async function closeTableSession(sessionId: string): Promise<void> {
+  await runTransaction(db, async (tx) => {
+    const sessionRef = doc(db, 'sessions', sessionId)
+    const sessionSnap = await tx.get(sessionRef)
+    if (!sessionSnap.exists()) return
+    if (sessionSnap.data().status === 'closed') return
+    const tableId = sessionSnap.data().tableId
+    tx.update(sessionRef, { status: 'closed', closedAt: serverTimestamp() })
+    if (typeof tableId === 'string' && tableId) {
+      const tableRef = doc(db, 'tables', tableId)
+      const tableSnap = await tx.get(tableRef)
+      if (tableSnap.exists() && tableSnap.data().activeSessionId === sessionId) {
+        tx.update(tableRef, { activeSessionId: null, status: 'free' })
+      } else if (tableSnap.exists() && !tableSnap.data().activeSessionId) {
+        tx.update(tableRef, { status: 'free' })
+      }
+    }
+  })
+}
+
+// ------------------------------------------------------------------
 // PEDIDOS
 // ------------------------------------------------------------------
 
@@ -273,13 +366,15 @@ export function subscribeClientOrders(onData: (orders: Order[]) => void, onError
  * ítem exista, esté disponible y tenga cantidad válida. El importe
  * real lo calcula caja al cobrar, leyendo los productos de Firestore.
  */
-export async function createOrder(tableId: string, items: OrderItem[], notes: string): Promise<string> {
+export async function createOrder(tableId: string, sessionId: string, items: OrderItem[], notes: string): Promise<string> {
   const uid = auth.currentUser?.uid
   if (!uid) throw new Error('No hay usuario autenticado.')
   if (items.length === 0) throw new Error('El pedido está vacío.')
+  if (!sessionId) throw new Error('No hay una sesión activa para esta mesa.')
   try {
     const docRef = await addDoc(collection(db, 'orders'), {
       tableId,
+      sessionId,
       clientId: uid,
       items: items.map((i) => ({ productId: i.productId, name: i.name, quantity: i.quantity, note: i.note ?? '' })),
       totalAmount: 0,
@@ -290,16 +385,6 @@ export async function createOrder(tableId: string, items: OrderItem[], notes: st
       preparedAt: null,
       deliveredAt: null,
     })
-    // La mesa queda ocupada DESDE que el cliente envía el pedido, no
-    // cuando cocina lo acepta: nadie más puede sentarse ahí mientras
-    // su visita está abierta. Se libera al pagar o cancelar en caja.
-    // Si el cliente aún no puede escribir el estado (reglas viejas),
-    // cocina lo marcará ocupada al aceptar el pedido.
-    try {
-      await updateDoc(doc(db, 'tables', tableId), { status: 'busy' })
-    } catch {
-      // Sin permiso para marcarla: no invalida el pedido.
-    }
     return docRef.id
   } catch (err) {
     throw orderError(err)
@@ -320,21 +405,6 @@ export async function updateOrderStatus(id: string, status: Order['status']): Pr
       const orderRef = doc(db, 'orders', id)
       const orderSnap = await tx.get(orderRef)
       if (!orderSnap.exists()) throw new Error('El pedido no existe.')
-      // Al aceptar cocina, la mesa queda ocupada: los demás clientes
-      // ya no pueden sentarse en ella desde su pantalla.
-      if (status === 'accepted') {
-        const tableId = orderSnap.data().tableId
-        if (typeof tableId === 'string' && tableId) {
-          tx.update(doc(db, 'tables', tableId), { status: 'busy' })
-        }
-      }
-      // Pagado o cancelado: la visita terminó y la mesa queda libre.
-      if (status === 'paid' || status === 'cancelled') {
-        const tableId = orderSnap.data().tableId
-        if (typeof tableId === 'string' && tableId) {
-          tx.update(doc(db, 'tables', tableId), { status: 'free' })
-        }
-      }
       tx.update(orderRef, update)
     })
   } catch (err) {
@@ -410,6 +480,8 @@ export function subscribePayments(onData: (payments: Payment[]) => void, onError
         return {
           id: d.id,
           orderId: data.orderId ?? '',
+          sessionId: data.sessionId ?? '',
+          tableId: data.tableId ?? '',
           clientId: data.clientId ?? '',
           amount: data.amount ?? 0,
           method: data.method ?? 'cash',
@@ -434,12 +506,14 @@ export function subscribePayments(onData: (payments: Payment[]) => void, onError
  * Cliente informa un pago. Queda PENDIENTE hasta que el personal
  * lo confirme. Nunca puede marcarse paid desde el cliente.
  */
-export async function createPayment(orderId: string, amount: number, method: Payment['method'], reference: string): Promise<void> {
+export async function createPayment(orderId: string, sessionId: string, tableId: string, amount: number, method: Payment['method'], reference: string): Promise<void> {
   const uid = auth.currentUser?.uid
   if (!uid) throw new Error('No hay usuario autenticado.')
   try {
     await addDoc(collection(db, 'payments'), {
       orderId,
+      sessionId,
+      tableId,
       clientId: uid,
       amount,
       method,
@@ -490,6 +564,8 @@ export async function registerCashPayment(orderId: string, method: 'cash' | 'yap
 
       tx.set(paymentRef, {
         orderId,
+        sessionId: order.sessionId,
+        tableId: order.tableId,
         clientId: order.clientId,
         amount: total,
         method,
@@ -501,8 +577,6 @@ export async function registerCashPayment(orderId: string, method: 'cash' | 'yap
         createdAt: serverTimestamp(),
       })
       tx.update(orderRef, { status: 'paid' })
-      // La cuenta quedó saldada: la mesa vuelve a estar disponible.
-      if (order.tableId) tx.update(doc(db, 'tables', order.tableId), { status: 'free' })
     })
   } catch (err) {
     if (err instanceof Error && err.message.includes('ya está pagado')) throw err
@@ -538,11 +612,6 @@ export async function verifyPayment(id: string, status: 'paid' | 'rejected'): Pr
         const orderRef = doc(db, 'orders', payment.orderId)
         const orderSnap = await tx.get(orderRef)
         tx.update(orderRef, { status: 'paid' })
-        // Pago verificado: la mesa vuelve a estar disponible.
-        const tableId = orderSnap.data()?.tableId
-        if (typeof tableId === 'string' && tableId) {
-          tx.update(doc(db, 'tables', tableId), { status: 'free' })
-        }
       }
     })
   } catch (err) {

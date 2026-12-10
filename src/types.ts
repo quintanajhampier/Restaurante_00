@@ -115,6 +115,7 @@ export interface OrderItem {
 export interface Order {
   id: string
   tableId: string
+  sessionId: string
   clientId: string
   items: OrderItem[]
   totalAmount: number
@@ -126,9 +127,21 @@ export interface Order {
   deliveredAt: number | null
 }
 
+export type SessionStatus = 'active' | 'closed'
+
+export interface TableSession {
+  id: string
+  tableId: string
+  status: SessionStatus
+  createdAt: number
+  closedAt: number | null
+}
+
 export interface Payment {
   id: string
   orderId: string
+  sessionId: string
+  tableId: string
   clientId: string
   amount: number
   method: PaymentMethod

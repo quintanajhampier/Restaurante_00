@@ -87,10 +87,47 @@ service cloud.firestore {
     }
 
     // ============================================================
+    // SESIONES DE MESA — /sessions/{sessionId}
+    // ============================================================
+    // Cada QR identifica una mesa y cada visita es una sesión. Los
+    // clientes pueden reutilizar la sesión activa de su mesa y crear
+    // una nueva si no existe; SOLO caja cierra la sesión al confirmar
+    // el pago completo. Una sesión activa por mesa lo garantiza la
+    // transacción de apertura y la regla de mesas (activeSessionId).
+
+    match /sessions/{sessionId} {
+      allow read: if isActiveStaff()
+        || (isClient()
+          && resource.data.status == 'active'
+          && resource.data.tableId is string
+          && exists(/databases/$(database)/documents/tables/$(resource.data.tableId)));
+
+      allow create: if isClient()
+        && request.resource.data.keys().hasOnly(['tableId', 'status', 'createdAt', 'closedAt'])
+        && request.resource.data.tableId is string
+        && request.resource.data.tableId.size() > 0
+        && exists(/databases/$(database)/documents/tables/$(request.resource.data.tableId))
+        && request.resource.data.status == 'active'
+        && request.resource.data.closedAt == null
+        && request.resource.data.createdAt == request.time;
+
+      // Caja cierra la sesión (pago completo confirmado).
+      allow update: if hasAnyRole(['cashier', 'owner', 'admin'])
+        && isActiveStaff()
+        && resource.data.status == 'active'
+        && request.resource.data.status == 'closed'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'closedAt'])
+        && request.resource.data.closedAt == request.time;
+
+      allow delete: if isAdminLevel() && isActiveStaff();
+    }
+
+    // ============================================================
     // PEDIDOS — /orders/{orderId}
     // ============================================================
-    // El cliente envía SOLO identificadores, cantidades y notas.
-    // Los precios vivan en /products y el importe real lo calcula
+    // El cliente envía SOLO identificadores, cantidades y notas, más
+    // la sesión de la mesa (sessionId) a la que pertenece la visita.
+    // Los precios viven en /products y el importe real lo calcula
     // el personal (caja) desde datos confiables. totalAmount == 0
     // en la creación: ningún campo monetario es confiable si viene
     // del cliente.
@@ -110,15 +147,24 @@ service cloud.firestore {
         && request.resource.data.items[i].note is string;
     }
 
+    function sessionBelongsToTable(sessionId, tableId) {
+      return sessionId is string
+        && sessionId.size() > 0
+        && exists(/databases/$(database)/documents/sessions/$(sessionId))
+        && get(/databases/$(database)/documents/sessions/$(sessionId)).data.tableId == tableId
+        && get(/databases/$(database)/documents/sessions/$(sessionId)).data.status == 'active';
+    }
+
     match /orders/{orderId} {
       allow read: if (isClient() && resource.data.clientId == request.auth.uid)
                    || isActiveStaff();
 
       allow create: if isClient()
-        && request.resource.data.keys().hasOnly(['tableId', 'clientId', 'items', 'totalAmount', 'status', 'notes', 'createdAt', 'acceptedAt', 'preparedAt', 'deliveredAt'])
+        && request.resource.data.keys().hasOnly(['tableId', 'sessionId', 'clientId', 'items', 'totalAmount', 'status', 'notes', 'createdAt', 'acceptedAt', 'preparedAt', 'deliveredAt'])
         && request.resource.data.clientId == request.auth.uid
         && request.resource.data.tableId is string
         && exists(/databases/$(database)/documents/tables/$(request.resource.data.tableId))
+        && sessionBelongsToTable(request.resource.data.sessionId, request.resource.data.tableId)
         && request.resource.data.totalAmount == 0
         && request.resource.data.status == 'pending_review'
         && request.resource.data.notes is string
@@ -173,23 +219,33 @@ service cloud.firestore {
     // PAGOS — /payments/{paymentId}
     // ============================================================
     // Cliente: informa pagos que quedan PENDIENTES de verificación.
-    // Nunca puede marcar paid.
-    // Caja: registra cobros en efectivo (paid, vía transacción
-    // idempotente con ID derivado del pedido) y verifica Yape.
+    // Nunca puede marcar paid. Cada pago lleva sessionId y tableId
+    // para que caja cuadre la cuenta de la visita completa.
+    // Caja: registra cobros (paid, vía transacción idempotente con ID
+    // derivado del pedido) y verifica Yape.
 
     match /payments/{paymentId} {
       allow read: if (isClient() && resource.data.clientId == request.auth.uid)
                    || isActiveStaff();
 
+      function validSessionRef() {
+        return request.resource.data.sessionId is string
+          && request.resource.data.sessionId.size() > 0
+          && exists(/databases/$(database)/documents/sessions/$(request.resource.data.sessionId))
+          && get(/databases/$(database)/documents/sessions/$(request.resource.data.sessionId)).data.tableId == request.resource.data.tableId
+          && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.sessionId == request.resource.data.sessionId;
+      }
+
       allow create: if (
           // Aviso del cliente (queda pendiente de verificación)
           (isClient()
-            && request.resource.data.keys().hasOnly(['orderId', 'clientId', 'amount', 'method', 'status', 'reference', 'proofUrl', 'verifiedBy', 'verifiedAt', 'createdAt'])
+            && request.resource.data.keys().hasOnly(['orderId', 'sessionId', 'tableId', 'clientId', 'amount', 'method', 'status', 'reference', 'proofUrl', 'verifiedBy', 'verifiedAt', 'createdAt'])
             && request.resource.data.clientId == request.auth.uid
             && request.resource.data.orderId is string
             && request.resource.data.orderId.size() > 0
             && exists(/databases/$(database)/documents/orders/$(request.resource.data.orderId))
             && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.clientId == request.auth.uid
+            && validSessionRef()
             && request.resource.data.amount is number
             && request.resource.data.amount > 0
             && request.resource.data.method in ['cash', 'yape']
@@ -204,7 +260,7 @@ service cloud.firestore {
             // cajero). Ventas manuales usan orderId == 'manual'.
             hasAnyRole(['cashier', 'owner', 'admin'])
             && isActiveStaff()
-            && request.resource.data.keys().hasOnly(['orderId', 'clientId', 'amount', 'method', 'status', 'reference', 'proofUrl', 'verifiedBy', 'verifiedAt', 'createdAt'])
+            && request.resource.data.keys().hasOnly(['orderId', 'sessionId', 'tableId', 'clientId', 'amount', 'method', 'status', 'reference', 'proofUrl', 'verifiedBy', 'verifiedAt', 'createdAt'])
             && request.resource.data.method in ['cash', 'yape', 'other']
             && request.resource.data.status == 'paid'
             && request.resource.data.amount is number
@@ -232,10 +288,47 @@ service cloud.firestore {
     // ============================================================
     // MESAS — /tables/{tableId}
     // ============================================================
+    // activeSessionId apunta a la sesión abierta de la visita actual.
+    // Se escribe SOLO dentro de la transacción de apertura/cierre de
+    // sesión (clientes abren, caja cierra). Cocina/mesero solo cambian
+    // el estado visual (busy/free) al aceptar o entregar pedidos.
 
     match /tables/{tableId} {
       allow read: if isClient() || isActiveStaff();
-      allow create, update, delete: if isAdminLevel() && isActiveStaff();
+      allow create, delete: if isAdminLevel() && isActiveStaff();
+
+      // Abrir sesión: el cliente crea una nueva SOLO si la mesa no
+      // tiene ninguna activa (evita duplicados por escaneos simultáneos:
+      // la app resuelve esto con una transacción, las reglas refuerzan
+      // la condición). Cambiar de sesión activa a otra existente solo
+      // lo hace caja al cerrar la cuenta.
+      allow update: if (
+          (isClient()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['activeSessionId', 'status'])
+            && request.resource.data.activeSessionId is string
+            && request.resource.data.activeSessionId.size() > 0
+            && exists(/databases/$(database)/documents/sessions/$(request.resource.data.activeSessionId))
+            && get(/databases/$(database)/documents/sessions/$(request.resource.data.activeSessionId)).data.tableId == tableId
+            && get(/databases/$(database)/documents/sessions/$(request.resource.data.activeSessionId)).data.status == 'active'
+            && (resource.data.activeSessionId == null
+              || resource.data.activeSessionId == ''
+              || !exists(/databases/$(database)/documents/sessions/$(resource.data.activeSessionId))
+              || get(/databases/$(database)/documents/sessions/$(resource.data.activeSessionId)).data.status != 'active'
+              || resource.data.activeSessionId == request.resource.data.activeSessionId))
+        )
+        || (
+          // Caja cierra la sesión y libera la mesa.
+          hasAnyRole(['cashier', 'owner', 'admin'])
+          && isActiveStaff()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['activeSessionId', 'status'])
+        )
+        || (
+          // Cocina y mesero solo mueven el estado visual de la mesa.
+          hasAnyRole(['kitchen', 'waiter', 'cashier', 'owner', 'admin'])
+          && isActiveStaff()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        )
+        || (isAdminLevel() && isActiveStaff());
     }
 
     // ============================================================
