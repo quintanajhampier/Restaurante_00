@@ -111,6 +111,19 @@ function activeTableIds(orders: Order[]): Set<string> {
   return new Set(orders.filter((o) => o.tableId && !['paid', 'cancelled'].includes(o.status)).map((o) => o.tableId))
 }
 
+// Bloqueo de mesa ocupada para CUALQUIER visitante (con o sin cuenta):
+// se revisa el estado de la mesa en /tables Y los pedidos activos en
+// /orders. Si un pedido activo pertenece a otro clientId, o la mesa
+// está marcada busy sin pedido propio activo, queda bloqueada. Los
+// clientes no pueden leer pedidos ajenos (regla de seguridad), así
+// que la señal confiable para ellos es el estado de la mesa.
+function isTableBlockedFor(t: TableInfo, orders: Order[], uid: string | undefined): boolean {
+  const active = orders.filter((o) => o.tableId === t.id && !['paid', 'cancelled'].includes(o.status))
+  if (active.some((o) => o.clientId !== uid)) return true
+  if (t.status === 'busy' && !active.some((o) => o.clientId === uid)) return true
+  return false
+}
+
 // Ticket de compra descargable en PDF: mesa, número de pedido, fecha,
 // platos con cantidades, precios y total. Se genera en el celular del
 // cliente, sin imprimir papel.
@@ -1358,11 +1371,14 @@ function ClientApp({ role }: { role: Role }) {
   // Acceso por QR: la URL trae ?table=ID y la mesa bloqueada por otro
   // cliente muestra un aviso claro en lugar de dejarse elegir.
   const [blockedTable, setBlockedTable] = useState<string | null>(null)
+  // Los pedidos propios llegan por un listener en vivo: hasta el primer
+  // snapshot no se puede decidir si una mesa ocupada es la propia.
+  const [ordersReady, setOrdersReady] = useState(false)
 
   useEffect(() => {
     const unsubP = subscribeAvailableProducts((items) => { setProducts(items); setLoading(false) }, setOrderError)
     const unsubT = subscribeTables((t) => setTables(t))
-    const unsubO = subscribeClientOrders((o) => setOrders(o))
+    const unsubO = subscribeClientOrders((o) => { setOrders(o); setOrdersReady(true) })
     return () => { unsubP(); unsubT(); unsubO() }
   }, [])
 
@@ -1376,29 +1392,24 @@ function ClientApp({ role }: { role: Role }) {
     })
   }, [clientUid])
 
-  // Restaurar la visita guardada una sola vez, cuando ya hay mesas
-  // cargadas para validar que la mesa guardada todavía exista.
+  // Restaurar la visita una sola vez, cuando ya cargaron las mesas Y
+  // los pedidos propios (sin eso no se distingue una mesa propia de
+  // una ocupada por otro). Prioridad 1: QR (?table=ID). Prioridad 2:
+  // visita guardada con este uid.
   useEffect(() => {
-    if (restored || !clientUid || tables.length === 0) return
+    if (restored || !clientUid || tables.length === 0 || !ordersReady) return
     setRestored(true)
-    // Prioridad 1: llegar por QR (?table=ID). Solo entra si la mesa
-    // no tiene un pedido activo de otro cliente.
     const urlTable = new URLSearchParams(window.location.search).get('table')
-    if (urlTable && tables.some((t) => t.id === urlTable)) {
-      // Los clientes no pueden leer pedidos ajenos: se bloquea con el
-      // estado de la mesa y con el pedido activo del propio usuario.
+    if (urlTable) {
       const table = tables.find((t) => t.id === urlTable)
-      const myActiveOrder = orders.some((o) => o.tableId === urlTable
-        && !['paid', 'cancelled'].includes(o.status))
-      if (!myActiveOrder && table?.status === 'busy') {
+      if (table && isTableBlockedFor(table, orders, clientUid)) {
         setBlockedTable(urlTable)
-      } else {
+      } else if (table) {
         setSelectedTable(urlTable)
         window.history.replaceState({}, '', window.location.pathname)
       }
       return
     }
-    // Prioridad 2: visita guardada en este dispositivo.
     const visit = getClientVisit()
     if (!visit || visit.uid !== clientUid) return
     if (!tables.some((t) => t.id === visit.tableId)) {
@@ -1406,17 +1417,15 @@ function ClientApp({ role }: { role: Role }) {
       return
     }
     setSelectedTable(visit.tableId)
-  }, [restored, clientUid, tables])
+  }, [restored, clientUid, tables, ordersReady, orders])
 
   // Mientras la mesa bloqueada siga ocupada, el aviso se mantiene;
   // al liberarse (pago o cancelación) desaparece solo.
   useEffect(() => {
     if (!blockedTable) return
     const table = tables.find((t) => t.id === blockedTable)
-    const myActiveOrder = orders.some((o) => o.tableId === blockedTable
-      && !['paid', 'cancelled'].includes(o.status))
-    if (table?.status !== 'busy' || myActiveOrder) setBlockedTable(null)
-  }, [blockedTable, tables, orders])
+    if (!table || !isTableBlockedFor(table, orders, clientUid)) setBlockedTable(null)
+  }, [blockedTable, tables, orders, clientUid])
 
   // Con la mesa restaurada, si ya tiene un pedido activo se abre
   // directo en la pestaña Pedidos para verlo en tiempo real.
@@ -1542,13 +1551,8 @@ function ClientApp({ role }: { role: Role }) {
         {blockedTable && <div className="blocked-table-msg">Esta mesa está ocupada. Pide ayuda a un mesero si es un error.</div>}
         <div className="table-selector">
           {tables.map((t) => {
-            // Ocupada según el estado de la mesa (que cocina y caja
-            // actualizan); si es la propia del usuario, no se bloquea.
-            const myActiveOrder = orders.some((o) => o.tableId === t.id
-              && !['paid', 'cancelled'].includes(o.status))
-            const occupied = !myActiveOrder && t.status === 'busy'
+            const occupied = isTableBlockedFor(t, orders, clientUid)
             return <button key={t.id} className={`table-select-btn ${occupied ? 'occupied' : ''}`}
-              disabled={occupied}
               onClick={() => {
                 if (occupied) { setBlockedTable(t.id); return }
                 setSelectedTable(t.id)
@@ -1672,7 +1676,20 @@ function LoadingScreen() {
 }
 
 export default function App() {
-  const { user, loading } = useAuth()
+  const { user, loading, loginClient } = useAuth()
+  // Cualquier visitante sin sesión que llegue (escaneo de QR incluido)
+  // recibe identidad anónima al instante: así tiene uid para que su
+  // pedido quede ligado a él y el bloqueo de mesas funcione para todos.
+  const askedAnon = useRef(false)
+  useEffect(() => {
+    // Solo entrada por QR (?table=ID): el visitante recibe identidad
+    // anónima al instante. El resto de accesos usa la pantalla de
+    // login (donde está "Entrar sin correo") para no bloquear al personal.
+    const fromQr = new URLSearchParams(window.location.search).has('table')
+    if (!fromQr || user || loading || firebaseInitError || askedAnon.current) return
+    askedAnon.current = true
+    loginClient().catch(() => { /* sin sesión anónima se usa el login normal */ })
+  }, [user, loading, loginClient])
 
   if (firebaseInitError) return <ConfigErrorScreen message={firebaseInitError} />
   if (loading) return <LoadingScreen />
