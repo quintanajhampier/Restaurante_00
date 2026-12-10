@@ -300,16 +300,18 @@ service cloud.firestore {
       // Abrir sesión: el cliente crea una nueva SOLO si la mesa no
       // tiene ninguna activa (evita duplicados por escaneos simultáneos:
       // la app resuelve esto con una transacción, las reglas refuerzan
-      // la condición). Cambiar de sesión activa a otra existente solo
-      // lo hace caja al cerrar la cuenta.
+      // la condición). La sesión y la referencia en la mesa se escriben
+      // en el MISMO lote, así que la validación usa getAfter(): el
+      // estado de los documentos DESPUÉS de aplicar el lote. Cambiar
+      // de sesión activa a otra existente solo lo hace caja al cerrar
+      // la cuenta.
       allow update: if (
           (isClient()
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['activeSessionId', 'status'])
             && request.resource.data.activeSessionId is string
             && request.resource.data.activeSessionId.size() > 0
-            && exists(/databases/$(database)/documents/sessions/$(request.resource.data.activeSessionId))
-            && get(/databases/$(database)/documents/sessions/$(request.resource.data.activeSessionId)).data.tableId == tableId
-            && get(/databases/$(database)/documents/sessions/$(request.resource.data.activeSessionId)).data.status == 'active'
+            && getAfter(/databases/$(database)/documents/sessions/$(request.resource.data.activeSessionId)).data.tableId == tableId
+            && getAfter(/databases/$(database)/documents/sessions/$(request.resource.data.activeSessionId)).data.status == 'active'
             && (resource.data.activeSessionId == null
               || resource.data.activeSessionId == ''
               || !exists(/databases/$(database)/documents/sessions/$(resource.data.activeSessionId))

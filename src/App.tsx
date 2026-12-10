@@ -112,6 +112,12 @@ function activeTableIds(orders: Order[]): Set<string> {
   return new Set(orders.filter((o) => o.tableId && !['paid', 'cancelled'].includes(o.status)).map((o) => o.tableId))
 }
 
+// Total real de un pedido: los precios viven en /products, no en el
+// pedido (el cliente no envía importes). Se calcula desde la carta.
+function orderTotal(o: Order, priceMap: Map<string, number>): number {
+  return o.items.reduce((s, i) => s + (priceMap.get(i.productId) ?? 0) * i.quantity, 0)
+}
+
 // Bloqueo de mesa ocupada para CUALQUIER visitante (con o sin cuenta):
 // se revisa el estado de la mesa en /tables Y los pedidos activos en
 // /orders. Si un pedido activo pertenece a otro clientId, o la mesa
@@ -1141,7 +1147,7 @@ function CashierApp({ role }: { role: Role }) {
       // pago para que el arqueo y los reportes sigan cuadrando).
       let remaining = amount
       for (const o of sOrders) {
-        const orderAmount = orderTotal(o)
+        const orderAmount = orderTotal(o, priceMapCashier)
         const alreadyPaid = payments.filter((p) => p.orderId === o.id && p.status === 'paid').reduce((s, p) => s + p.amount, 0)
         const outstanding = Math.max(0, orderAmount - alreadyPaid)
         if (outstanding <= 0) continue
@@ -1161,6 +1167,7 @@ function CashierApp({ role }: { role: Role }) {
     }
   }
 
+  const priceMapCashier = useMemo(() => new Map(products.map((p) => [p.id, p.price])), [products])
   const pendingYape = payments.filter((p) => p.status === 'pending_verification' && p.method === 'yape')
   const history = payments.filter((p) => p.status !== 'pending_verification').slice(0, 12)
   const otherToday = todayPaid.filter((p) => p.method === 'other').reduce((s, p) => s + p.amount, 0)
@@ -1184,7 +1191,7 @@ function CashierApp({ role }: { role: Role }) {
         openSessions.map((s) => {
           const sOrders = sessionOrders(s.id)
           const table = tables.find((t) => t.id === s.tableId)
-          const total = sOrders.reduce((sum, o) => sum + orderTotal(o), 0)
+          const total = sOrders.reduce((sum, o) => sum + orderTotal(o, priceMapCashier), 0)
           const paid = sessionPaid(s.id)
           const balance = total - paid
           return <article className="cash-card" key={s.id}>
@@ -1249,7 +1256,7 @@ function CashierApp({ role }: { role: Role }) {
     </main>
     {paying && (() => {
       const sOrders = sessionOrders(paying.id)
-      const total = sOrders.reduce((sum, o) => sum + orderTotal(o), 0)
+      const total = sOrders.reduce((sum, o) => sum + orderTotal(o, priceMapCashier), 0)
       const paid = sessionPaid(paying.id)
       const balance = Math.max(0, total - paid)
       return <div className="modal-backdrop" onClick={() => actingId !== paying.id && setPaying(null)}>
@@ -1520,7 +1527,6 @@ function ClientApp({ role }: { role: Role }) {
   const cartTotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0)
   // Los pedidos guardados no traen precios: se calculan desde la carta.
   const savedPriceMap = useMemo(() => new Map(products.map((p) => [p.id, p.price])), [products])
-  const orderTotal = (o: Order) => o.items.reduce((s, i) => s + (savedPriceMap.get(i.productId) ?? 0) * i.quantity, 0)
 
   const addToCart = (product: MenuItem, note = '') => {
     setCart((prev) => {
@@ -1650,7 +1656,7 @@ function ClientApp({ role }: { role: Role }) {
       [...orders].sort((a, b) => b.createdAt - a.createdAt).map((o) =><div className="client-order-card" key={o.id} style={{ marginBottom: 10 }}><div><span>PEDIDO #{o.id.slice(-4)}</span><b>{ORDER_STATUS_INFO[o.status][0]}</b></div>
         <OrderTimer order={o} />
         <ul style={{ listStyle: 'none', padding: 0, margin: '12px 0' }}>{o.items.map((item, i) => <li key={i} style={{ fontSize: 11, padding: '4px 0' }}><b>{item.quantity}×</b> {item.name}</li>)}</ul>
-        <div className="order-total"><span>{o.items.reduce((s, i) => s + i.quantity, 0)} productos</span><strong>S/ {orderTotal(o).toFixed(2)}</strong></div>
+        <div className="order-total"><span>{o.items.reduce((s, i) => s + i.quantity, 0)} productos</span><strong>S/ {orderTotal(o, savedPriceMap).toFixed(2)}</strong></div>
         <button className="ticket-download" onClick={() => { void downloadTicket(o, selectedTableNumber, savedPriceMap) }}>
           <Icon name="download" size={14} /> Descargar ticket
         </button>

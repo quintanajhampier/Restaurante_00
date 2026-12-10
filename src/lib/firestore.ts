@@ -28,8 +28,12 @@ import type {
 const db = dbNullable as Firestore
 const auth = authNullable as Auth
 
-function orderFromDoc(d: { id: string; data(): Record<string, unknown> }): Order {
-  const data = d.data()
+// Los documentos de Firestore tipan cada campo como `{}`; este alias
+// permite leerlos con valores por defecto sin pelear con el tipado.
+type DocData = Record<string, any>
+
+function orderFromDoc(d: { id: string; data(): DocData }): Order {
+  const data: DocData = d.data()
   return {
     id: d.id,
     tableId: data.tableId ?? '',
@@ -69,8 +73,8 @@ function paymentError(err: unknown): Error {
 }
 
 function mapSnapshot<T>(
-  snap: { forEach: (cb: (d: { id: string; data(): Record<string, unknown> }) => void) => void },
-  map: (d: { id: string; data(): Record<string, unknown> }) => T,
+  snap: { forEach: (cb: (d: { id: string; data(): DocData }) => void) => void },
+  map: (d: { id: string; data(): DocData }) => T,
 ): T[] {
   const out: T[] = []
   snap.forEach((d) => out.push(map(d)))
@@ -236,7 +240,7 @@ export async function deleteTable(id: string): Promise<void> {
 // SESIONES DE MESA
 // ------------------------------------------------------------------
 
-function sessionFromDoc(d: { id: string; data(): Record<string, unknown> }): TableSession {
+function sessionFromDoc(d: { id: string; data(): DocData }): TableSession {
   const data = d.data()
   return {
     id: d.id,
@@ -536,38 +540,27 @@ export async function createPayment(orderId: string, sessionId: string, tableId:
  * pago con ID determinista (cash_<orderId>) y actualiza el pedido.
  * Si el pedido ya tiene pago, la operación no hace nada.
  */
-export async function registerCashPayment(orderId: string, method: 'cash' | 'yape' | 'other' = 'cash', reference = ''): Promise<void> {
+export async function registerCashPayment(orderId: string, amount: number, method: 'cash' | 'yape' | 'other' = 'cash', reference = ''): Promise<void> {
   const uid = auth.currentUser?.uid
   if (!uid) throw new Error('No hay usuario autenticado.')
+  if (!(amount > 0)) throw new Error('El importe a cobrar debe ser mayor a cero.')
   try {
     await runTransaction(db, async (tx) => {
       const orderRef = doc(db, 'orders', orderId)
-      const paymentRef = doc(db, 'payments', `cash_${orderId}`)
-      const [orderSnap, existingPayment] = await Promise.all([
-        tx.get(orderRef),
-        tx.get(paymentRef),
-      ])
+      const orderSnap = await tx.get(orderRef)
       if (!orderSnap.exists()) throw new Error('El pedido no existe.')
-      if (existingPayment.exists()) return // idempotente: ya cobrado
       const order = orderFromDoc(orderSnap)
-      if (order.status === 'paid') throw new Error('Este pedido ya está pagado.')
+      if (order.status === 'paid') return // idempotente: ya cobrado
 
-      // Calcular el importe desde los datos reales de /products
-      const productSnaps = await Promise.all(
-        [...new Set(order.items.map((i) => i.productId))].map((pid) => tx.get(doc(db, 'products', pid))),
-      )
-      const prices = new Map<string, number>()
-      productSnaps.forEach((s) => {
-        if (s.exists()) prices.set(s.id, (s.data().price as number) ?? 0)
-      })
-      const total = order.items.reduce((sum, i) => sum + (prices.get(i.productId) ?? 0) * i.quantity, 0)
-
+      // El importe ya viene calculado por caja desde los precios reales
+      // de /products; se registra exactamente ese monto.
+      const paymentRef = doc(collection(db, 'payments'))
       tx.set(paymentRef, {
         orderId,
         sessionId: order.sessionId,
         tableId: order.tableId,
         clientId: order.clientId,
-        amount: total,
+        amount,
         method,
         status: 'paid',
         reference: reference || (method === 'cash' ? 'Efectivo en caja' : method === 'yape' ? 'Yape en caja' : 'Pago registrado en caja'),
@@ -579,7 +572,7 @@ export async function registerCashPayment(orderId: string, method: 'cash' | 'yap
       tx.update(orderRef, { status: 'paid' })
     })
   } catch (err) {
-    if (err instanceof Error && err.message.includes('ya está pagado')) throw err
+    if (err instanceof Error && (err.message.includes('ya está pagado') || err.message.includes('no existe') || err.message.includes('mayor a cero'))) throw err
     throw paymentError(err)
   }
 }
