@@ -312,11 +312,12 @@ service cloud.firestore {
             && request.resource.data.activeSessionId.size() > 0
             && getAfter(/databases/$(database)/documents/sessions/$(request.resource.data.activeSessionId)).data.tableId == tableId
             && getAfter(/databases/$(database)/documents/sessions/$(request.resource.data.activeSessionId)).data.status == 'active'
-            && (resource.data.activeSessionId == null
+            && (!('activeSessionId' in resource.data)
+              || resource.data.activeSessionId == null
               || resource.data.activeSessionId == ''
+              || resource.data.activeSessionId == request.resource.data.activeSessionId
               || !exists(/databases/$(database)/documents/sessions/$(resource.data.activeSessionId))
-              || get(/databases/$(database)/documents/sessions/$(resource.data.activeSessionId)).data.status != 'active'
-              || resource.data.activeSessionId == request.resource.data.activeSessionId))
+              || get(/databases/$(database)/documents/sessions/$(resource.data.activeSessionId)).data.status != 'active'))
         )
         || (
           // Caja cierra la sesión y libera la mesa.

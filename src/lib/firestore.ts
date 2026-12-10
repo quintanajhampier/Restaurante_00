@@ -458,6 +458,39 @@ export function subscribeServiceRequests(onData: (reqs: ServiceRequest[]) => voi
     })
 }
 
+/**
+ * Versión para el CLIENTE: consulta solo sus propias solicitudes.
+ * Una consulta general le devolvería solicitudes ajenas que las
+ * reglas le prohíben leer y Firestore rechazaría la escucha entera.
+ */
+export function subscribeMyServiceRequests(uid: string, onData: (reqs: ServiceRequest[]) => void, onError?: (msg: string) => void): Unsubscribe {
+  const q = query(collection(db, 'service_requests'), where('clientId', '==', uid))
+  return onSnapshot(q,
+    (snap) => {
+      const reqs: ServiceRequest[] = mapSnapshot(snap, (d) => {
+        const data = d.data()
+        return {
+          id: d.id,
+          tableId: data.tableId ?? '',
+          tableNumber: data.tableNumber ?? '',
+          clientId: data.clientId ?? '',
+          request: data.request ?? '',
+          comment: data.comment ?? '',
+          status: data.status ?? 'pending',
+          attendedBy: data.attendedBy ?? null,
+          attendedAt: data.attendedAt?.toMillis?.() ?? null,
+          createdAt: data.createdAt?.toMillis?.() ?? 0,
+        }
+      })
+      reqs.sort((a, b) => b.createdAt - a.createdAt)
+      onData(reqs)
+    },
+    (err) => {
+      console.error('[service_requests:client] listener error:', err)
+      onError?.('No se pudieron cargar tus solicitudes.')
+    })
+}
+
 export async function createServiceRequest(tableId: string, tableNumber: string, request: string, comment: string): Promise<void> {
   const uid = auth.currentUser?.uid
   if (!uid) throw new Error('No hay usuario autenticado.')

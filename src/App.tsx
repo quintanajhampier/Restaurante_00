@@ -9,7 +9,7 @@ import { ROLE_LABELS } from './types'
 import {
   subscribeProducts, subscribeAvailableProducts, subscribeCategories,
   subscribeTables, subscribeSessions, ensureTableSession, closeTableSession,
-  subscribeOrders, subscribeClientOrders, subscribeServiceRequests,
+  subscribeOrders, subscribeClientOrders, subscribeServiceRequests, subscribeMyServiceRequests,
   createProduct, updateProduct, deleteProduct, createCategory, deleteCategory,
   createTable, deleteTable,
   createOrder, updateOrderStatus,
@@ -1434,7 +1434,7 @@ function ClientApp({ role }: { role: Role }) {
 
   useEffect(() => {
     if (!clientUid) return
-    return subscribeServiceRequests((reqs) => {
+    return subscribeMyServiceRequests(clientUid, (reqs) => {
       setMyRequests(reqs.filter((r) => r.clientId === clientUid))
     })
   }, [clientUid])

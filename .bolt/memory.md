@@ -26,10 +26,11 @@
 
 - Firebase, single init in `src/lib/firebase.ts`, project `restaurante-00`. Auth: Email/Password + Anonymous (auto sign-in on QR entry).
 - Collections: `orders`, `payments`, `service_requests`, `tables`, `products`, `categories`, `employees`, `attendance`, `reviews`, `expenses`, `employee_notes`, `audit_logs`, `sessions`.
-- **Session system (implemented)**: `ensureTableSession` uses a Firestore transaction (concurrent scans share one session); `tables.activeSessionId` links atomically. Orders store `sessionId` + `tableId`; payments relate to sessionId. Only Caja closes sessions (`closeTableSession`).
+- **Session system (implemented)**: `ensureTableSession` uses a Firestore transaction; `tables.activeSessionId` links atomically. Orders store `sessionId` + `tableId`; payments relate to sessionId. Only Caja closes sessions (`closeTableSession`).
 - Amount protection: client creates orders with `totalAmount == 0`; real prices from `products`; shared calculation function computes totals (used by Caja).
-- Rules reorganized by collection with helpers (`isStaff`, `isClient`, `hasRole`); table-session rules use `getAfter()` to validate the atomic session+table-link batch.
-- **Fix (latest turn)**: "Missing or insufficient permissions" on order confirm — root cause was sessions read rule only allowing reads of active sessions; `ensureTableSession` reads the session referenced by the table even when closed/new. Fixed by allowing any authenticated client to read sessions (only table/status/dates, no sensitive data). Error in `ensureTableSession` now wrapped to show a clear Spanish notice (reminding to publish rules) instead of the raw system message.
+- Rules reorganized by collection with helpers (`isStaff`, `isClient`, `hasRole`); table-session rules use `getAfter()`.
+- **Sessions read rule**: any authenticated client may read sessions (only table/status/dates, no sensitive data).
+- **Fix (latest turn)**: user got "sistema no pudo abrir la sesión de la mesa" even after publishing rules. Two root causes fixed: (1) tables rule rejected brand-new/never-used tables because `activeSessionId` doesn't exist yet — corrected rule accepts tables without a prior session; (2) client panel listened to ALL `service_requests`, denied by rules (only own allowed), poisoning the flow — now queries only its own. User was given manual steps to paste the full updated `firestore.rules` into Firebase console and publish; awaiting re-test.
 - Payments: only Caja registers payment with computed amounts, per-order, avoiding double-charging.
 - Previously fixed: per-source Vista general loading; real client totals; "Más vendidos" sums real importes; Equipo via shared data-layer.
 - Known issues: cocina shows `tableId` not table number; Gastos/Reseñas admin use hardcoded `GenericModule` rows; listeners lack error callbacks; chef sets `preparedAt` on "preparación" not "ready"; notification badge counts hardcoded.
@@ -39,7 +40,7 @@
 
 - Salvia vs Casa Misti naming unclarified.
 - Owner UID `1xo464Z08TYWXFpW2I2CnAb2T3m2`; `employees/{uid}` keyed by Auth UID.
-- User must publish updated `firestore.rules` (sessions read fix, `getAfter()`, table-occupancy) in Firebase console; session/payments flow and QR scan flow remain untested on device until then.
+- User has published rules at least once, but latest `firestore.rules` (no-`activeSessionId` fix + service_requests scoping) may not yet be live; session/QR flow still untested on device until republish + rescan.
 - Prior localStorage visit persistence vs new session system: migration/overlap unspecified.
 - Composite Firestore indexes: none needed yet.
 - Bubble-effect intensity pending tuning; Caja redesign, cobrar flow with sessions, occupied-table styling not visually confirmed.
