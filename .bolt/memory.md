@@ -10,7 +10,7 @@
 
 ## Brand personality & voice
 
-- Clear, direct, supportive Spanish; specific user-facing error messages.
+- Clear, direct, supportive Spanish; specific user-facing error messages (e.g. occupied-table block message).
 
 ## Visual design & UX direction
 
@@ -18,11 +18,13 @@
 - Caja "Cobrar" modal: 3 methods (Efectivo, Yape, Otros/Plin-tarjeta), optional reference field, manual Yape registration. Payment color stamps: terracota = efectivo, verde = Yape, morado = otros. Daily arqueo per method + total, real time.
 - Cuenta leaves mesas-por-cobrar automatically after cobro; each mesa lists pedido detail with dish names/quantities.
 - Tabbed admin: Vista general, Productos, Equipo, Ventas/Reportes, Reseñas, Mesas y QR, Gastos e insumos; per-source loading states with inline warnings.
+- **Mesas y QR**: each table shows a real scannable QR tile (via `qrcode` package, already installed) linking to `?table=ID_DE_MESA`, with an "Imprimir QR" button that opens a printable page (Casa Misti logo, table number, code, cut-and-place format).
 - Cliente bottom nav: Menú, Pedidos, Opinión. "Efecto burbuja" (soft blurred multicolor floating lights, terracota/verde/ámbar) system-wide via pseudo-elements; respects `prefers-reduced-motion`.
 - Cocina kanban: Aceptados, En preparación, Listos para entregar.
 - Mesero: "Listo para entregar" cards show dish quantities + client notes.
-- Cliente Pedidos: live chronometer per order (stops on entrega) + yellow "Descargar ticket" button (paper-saving goal). Orders list sorted newest-first.
+- Cliente Pedidos: live chronometer per order (stops on entrega) + yellow "Descargar ticket" button (paper-saving goal). Orders sorted newest-first.
 - **Mesa selection (cliente)**: occupied tables shown with light-green background + "Ocupada" label, disabled/not selectable; only free tables selectable.
+- **Occupied-table block message**: "Esta mesa está ocupada. Pide ayuda a un mesero si es un error."
 
 ## Decisions, constraints & rationale
 
@@ -30,6 +32,11 @@
 - Collections: `orders`, `payments`, `service_requests`, `tables`, `products`, `categories`, `employees`, `attendance`, `reviews`, `expenses`, `employee_notes`, `audit_logs`.
 - **Client visit persistence (Etapa 1)**: `tableId` + uid saved to localStorage on table pick (root cause of state loss: `selectedTable` was in-memory only in `ClientApp`/`src/App.tsx`). On reopen: restore to saved table if exists; check `orders` for active order (≠ `paid`/`cancelled`) to auto-open "Pedidos" tab. Anonymous clients: localStorage wiped when order reaches `paid`/`cancelled` and on logout; cleanup effects wait for orders load; nonexistent saved table cleared → normal selection.
 - **Table occupancy state**: clients can't read other clients' `orders` (by design), so occupancy is stored on the `tables` doc itself. Cocina marks table occupied when accepting a pedido; Caja frees it on cobro (or Yape comprobante approval). Rules updated so kitchen/cashier can update table status — user must republish `firestore.rules`. Pre-existing occupied tables lack the state until next order cycle.
+- **QR per table + occupied-block (Etapa 2, implemented)**:
+  - Admin "Mesas y QR" generates real QR codes (deep link `?table=ID_DE_MESA`) replacing the decorative placeholder; printable per-table pages added.
+  - Client entry: URL param `?table=ID` skips table selection and assigns the table directly if free.
+  - Occupied check: if the table is occupied by another client (via the `tables` status flag, since clients can't read others' orders), access is blocked with the message above; if the client's own active order is on that table, entry is allowed.
+  - No new Firestore rules needed for this stage — relies on existing table-status updates by kitchen/cashier.
 - **Full `firestore.rules` delivered (user must paste in Firebase console and publish)**:
   - Client = any authed user without an employee record (fixes "Missing or insufficient permissions" on all 3 login paths — persists until rules published).
   - Orders: client creates `clientId == auth.uid`, `totalAmount == 0`, `status == 'pending_review'`, 1–10 items qty ≤ 20; kitchen pending_review→accepted→preparing→ready; waiter ready→delivered; cashier sets paid; admin full.
@@ -49,6 +56,7 @@
 - Client visit persistence not yet user-confirmed on device.
 - Composite Firestore indexes: none needed yet.
 - Bubble-effect intensity pending tuning; Caja redesign, cobrar button, mesero detail, chronometer, ticket button, occupied-table styling not yet visually confirmed.
+- QR flow (scan, direct entry, occupied-block message, printable pages) implemented but not yet user-tested on device.
 - Ticket format (PDF vs image) implemented but preference unconfirmed; "Otros" methods scope long-term unclear.
 - "Campaña global" banner function unclear (removal pending).
 - Verify unfixed issues (kitchen delivered transition, attendance for non-owners) against the new rules set after deploy.

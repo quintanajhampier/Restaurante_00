@@ -515,12 +515,42 @@ function TablesView() {
   const [showForm, setShowForm] = useState(false)
   const [newNumber, setNewNumber] = useState('')
   const [newSeats, setNewSeats] = useState(4)
+  const [qrMap, setQrMap] = useState<Record<string, string>>({})
 
   useEffect(() => {
     const unsub = subscribeTables((items) => { setTables(items); setLoading(false) })
     const unsubO = subscribeOrders(setOrders)
     return () => { unsub(); unsubO() }
   }, [])
+
+  // QR real por mesa: apunta a la app con ?table=ID para que al
+  // escanearlo el cliente entre directo a su mesa.
+  useEffect(() => {
+    const missing = tables.filter((t) => !qrMap[t.id])
+    if (missing.length === 0) return
+    let cancelled = false
+    ;(async () => {
+      const QRCode = await import('qrcode')
+      const pairs = await Promise.all(missing.map(async (t) => {
+        const url = `${window.location.origin}${window.location.pathname}?table=${t.id}`
+        const dataUrl = await QRCode.toDataURL(url, { width: 220, margin: 1 })
+        return [t.id, dataUrl] as const
+      }))
+      if (!cancelled) setQrMap((prev) => ({ ...prev, ...Object.fromEntries(pairs) }))
+    })()
+    return () => { cancelled = true }
+  }, [tables, qrMap])
+
+  const printQr = (t: TableInfo) => {
+    const dataUrl = qrMap[t.id]
+    if (!dataUrl) return
+    const win = window.open('', 'qr-print', 'width=380,height=520')
+    if (!win) return
+    win.document.write(`<html><head><title>QR Mesa ${t.number}</title></head><body style="font-family:Arial,sans-serif;text-align:center;padding:40px"><h1>Casa Misti</h1><h2>Mesa ${t.number}</h2><img src="${dataUrl}" width="240" height="240" alt="QR"/><p>Escanea para ver la carta y pedir</p></body></html>`)
+    win.document.close()
+    win.focus()
+    win.print()
+  }
 
   const statusLabels: Record<TableInfo['status'], string> = { free: 'Disponible', busy: 'Ocupada', prep: 'En preparación', ready: 'Pedido listo', due: 'Cuenta pendiente' }
   // Estado automático: la mesa está ocupada mientras tenga un pedido
@@ -554,7 +584,10 @@ function TablesView() {
       <strong>{t.number}</strong>
       <span className={`status-badge ${effectiveStatus(t)}`}><i/>{statusLabels[effectiveStatus(t)]}</span>
       <div className="table-meta"><span>Asientos <b>{t.seats}</b></span></div>
-      <div className="fake-qr">{Array.from({ length: 25 }).map((_, i) => <i key={i} className={(i * 7) % 4 === 0 || [0, 1, 5, 6, 18, 19, 23, 24].includes(i) ? 'dark' : ''} />)}</div>
+      {qrMap[t.id]
+        ? <img className="tile-qr" src={qrMap[t.id]} alt={`QR mesa ${t.number}`} />
+        : <div className="fake-qr">{Array.from({ length: 25 }).map((_, i) => <i key={i} className={(i * 7) % 4 === 0 || [0, 1, 5, 6, 18, 19, 23, 24].includes(i) ? 'dark' : ''} />)}</div>}
+      <button className="tile-action" onClick={() => printQr(t)}><Icon name="image" size={13}/> Imprimir QR</button>
     </article>)}</div>}
     {showForm && <div className="modal-backdrop" onClick={() => setShowForm(false)}>
       <div className="product-form-modal" onClick={(e) => e.stopPropagation()}>
@@ -1322,6 +1355,9 @@ function ClientApp({ role }: { role: Role }) {
   // Persistencia de visita: al reabrir la app se restaura la mesa
   // guardada y, si hay un pedido activo, se abre directo en Pedidos.
   const [restored, setRestored] = useState(false)
+  // Acceso por QR: la URL trae ?table=ID y la mesa bloqueada por otro
+  // cliente muestra un aviso claro en lugar de dejarse elegir.
+  const [blockedTable, setBlockedTable] = useState<string | null>(null)
 
   useEffect(() => {
     const unsubP = subscribeAvailableProducts((items) => { setProducts(items); setLoading(false) }, setOrderError)
@@ -1345,6 +1381,24 @@ function ClientApp({ role }: { role: Role }) {
   useEffect(() => {
     if (restored || !clientUid || tables.length === 0) return
     setRestored(true)
+    // Prioridad 1: llegar por QR (?table=ID). Solo entra si la mesa
+    // no tiene un pedido activo de otro cliente.
+    const urlTable = new URLSearchParams(window.location.search).get('table')
+    if (urlTable && tables.some((t) => t.id === urlTable)) {
+      // Los clientes no pueden leer pedidos ajenos: se bloquea con el
+      // estado de la mesa y con el pedido activo del propio usuario.
+      const table = tables.find((t) => t.id === urlTable)
+      const myActiveOrder = orders.some((o) => o.tableId === urlTable
+        && !['paid', 'cancelled'].includes(o.status))
+      if (!myActiveOrder && table?.status === 'busy') {
+        setBlockedTable(urlTable)
+      } else {
+        setSelectedTable(urlTable)
+        window.history.replaceState({}, '', window.location.pathname)
+      }
+      return
+    }
+    // Prioridad 2: visita guardada en este dispositivo.
     const visit = getClientVisit()
     if (!visit || visit.uid !== clientUid) return
     if (!tables.some((t) => t.id === visit.tableId)) {
@@ -1353,6 +1407,16 @@ function ClientApp({ role }: { role: Role }) {
     }
     setSelectedTable(visit.tableId)
   }, [restored, clientUid, tables])
+
+  // Mientras la mesa bloqueada siga ocupada, el aviso se mantiene;
+  // al liberarse (pago o cancelación) desaparece solo.
+  useEffect(() => {
+    if (!blockedTable) return
+    const table = tables.find((t) => t.id === blockedTable)
+    const myActiveOrder = orders.some((o) => o.tableId === blockedTable
+      && !['paid', 'cancelled'].includes(o.status))
+    if (table?.status !== 'busy' || myActiveOrder) setBlockedTable(null)
+  }, [blockedTable, tables, orders])
 
   // Con la mesa restaurada, si ya tiene un pedido activo se abre
   // directo en la pestaña Pedidos para verlo en tiempo real.
@@ -1475,10 +1539,20 @@ function ClientApp({ role }: { role: Role }) {
         <p className="eyebrow">BIENVENIDO</p>
         <h1>Selecciona tu mesa</h1>
         <p className="page-intro">Escanea el QR de tu mesa o elige el número para empezar a pedir.</p>
+        {blockedTable && <div className="blocked-table-msg">Esta mesa está ocupada. Pide ayuda a un mesero si es un error.</div>}
         <div className="table-selector">
           {tables.map((t) => {
-            const occupied = t.status === 'busy'
-            return <button key={t.id} className={`table-select-btn ${occupied ? 'occupied' : ''}`} disabled={occupied} onClick={() => setSelectedTable(t.id)}>
+            // Ocupada según el estado de la mesa (que cocina y caja
+            // actualizan); si es la propia del usuario, no se bloquea.
+            const myActiveOrder = orders.some((o) => o.tableId === t.id
+              && !['paid', 'cancelled'].includes(o.status))
+            const occupied = !myActiveOrder && t.status === 'busy'
+            return <button key={t.id} className={`table-select-btn ${occupied ? 'occupied' : ''}`}
+              disabled={occupied}
+              onClick={() => {
+                if (occupied) { setBlockedTable(t.id); return }
+                setSelectedTable(t.id)
+              }}>
               <strong>{t.number}</strong>
               <span>{occupied ? 'Ocupada' : `${t.seats} asientos`}</span>
             </button>
