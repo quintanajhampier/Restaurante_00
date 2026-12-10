@@ -290,6 +290,16 @@ export async function createOrder(tableId: string, items: OrderItem[], notes: st
       preparedAt: null,
       deliveredAt: null,
     })
+    // La mesa queda ocupada DESDE que el cliente envía el pedido, no
+    // cuando cocina lo acepta: nadie más puede sentarse ahí mientras
+    // su visita está abierta. Se libera al pagar o cancelar en caja.
+    // Si el cliente aún no puede escribir el estado (reglas viejas),
+    // cocina lo marcará ocupada al aceptar el pedido.
+    try {
+      await updateDoc(doc(db, 'tables', tableId), { status: 'busy' })
+    } catch {
+      // Sin permiso para marcarla: no invalida el pedido.
+    }
     return docRef.id
   } catch (err) {
     throw orderError(err)
@@ -316,6 +326,13 @@ export async function updateOrderStatus(id: string, status: Order['status']): Pr
         const tableId = orderSnap.data().tableId
         if (typeof tableId === 'string' && tableId) {
           tx.update(doc(db, 'tables', tableId), { status: 'busy' })
+        }
+      }
+      // Pagado o cancelado: la visita terminó y la mesa queda libre.
+      if (status === 'paid' || status === 'cancelled') {
+        const tableId = orderSnap.data().tableId
+        if (typeof tableId === 'string' && tableId) {
+          tx.update(doc(db, 'tables', tableId), { status: 'free' })
         }
       }
       tx.update(orderRef, update)

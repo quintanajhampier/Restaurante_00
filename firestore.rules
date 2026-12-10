@@ -234,7 +234,12 @@ service cloud.firestore {
       allow update: if isAdminLevel() && isActiveStaff()
         || (hasAnyRole(['kitchen', 'cashier', 'waiter']) && isActiveStaff()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
-          && request.resource.data.status in ['free', 'busy', 'prep', 'ready', 'due']);
+          && request.resource.data.status in ['free', 'busy', 'prep', 'ready', 'due'])
+        // El cliente SOLO puede ocupar (busy) la mesa al enviar su
+        // pedido: no puede liberarla ni tocar otros campos.
+        || (isClient()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+          && request.resource.data.status == 'busy');
       allow create, delete: if isAdminLevel() && isActiveStaff();
     }
 
