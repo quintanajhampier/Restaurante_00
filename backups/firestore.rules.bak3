@@ -1,0 +1,470 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+  
+
+    // ============================================================
+    // FUNCIONES DE VALIDACIÓN
+    // ============================================================
+
+    function isStaff() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/employees/$(request.auth.uid));
+    }
+    function isClient() {
+      return request.auth != null
+        && !exists(/databases/$(database)/documents/employees/$(request.auth.uid));
+    }
+    function getRole() {
+      return get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.role;
+    }
+
+    function hasRole(role) {
+      return isStaff()
+        && exists(/databases/$(database)/documents/employees/$(request.auth.uid))
+        && getRole() == role;
+    }
+
+    function hasAnyRole(roles) {
+      return isStaff()
+        && exists(/databases/$(database)/documents/employees/$(request.auth.uid))
+        && getRole() in roles;
+    }
+
+    function isActiveStaff() {
+      return isStaff()
+        && exists(/databases/$(database)/documents/employees/$(request.auth.uid))
+        && get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.status == 'active';
+    }
+
+    function isAdminLevel() {
+      return hasAnyRole(['owner', 'admin']);
+    }
+
+    // ============================================================
+    // EMPLEADOS — /employees/{uid}
+    // ============================================================
+
+    match /employees/{uid} {
+      allow read: if (isAdminLevel() && isActiveStaff())
+                   || (request.auth != null && request.auth.uid == uid);
+
+      allow create: if hasRole('owner')
+        && request.resource.data.keys().hasOnly(['fullName', 'email', 'role', 'status', 'createdAt'])
+        && request.resource.data.fullName is string
+        && request.resource.data.fullName.size() >= 3
+        && request.resource.data.email is string
+        && request.resource.data.role in ['owner', 'admin', 'cashier', 'kitchen', 'waiter']
+        && request.resource.data.status in ['active', 'inactive'];
+
+      allow update: if hasRole('owner')
+        && request.auth.uid != uid
+        && request.resource.data.keys().hasOnly(['fullName', 'email', 'role', 'status', 'createdAt'])
+        && request.resource.data.role in ['owner', 'admin', 'cashier', 'kitchen', 'waiter']
+        && request.resource.data.status in ['active', 'inactive'];
+
+      allow delete: if hasRole('owner') && request.auth.uid != uid;
+    }
+
+    // ============================================================
+    // PRODUCTOS — /products/{productId}
+    // ============================================================
+
+    match /products/{productId} {
+      allow read: if (isClient() && resource.data.isAvailable == true)
+                   || isActiveStaff();
+      allow create, update, delete: if isAdminLevel() && isActiveStaff();
+    }
+
+    // ============================================================
+    // CATEGORÍAS — /categories/{categoryId}
+    // ============================================================
+
+    match /categories/{categoryId} {
+      allow read: if isClient() || isActiveStaff();
+      allow create, update, delete: if isAdminLevel() && isActiveStaff();
+    }
+
+    // ============================================================
+    // SESIONES DE MESA — /sessions/{sessionId}
+    // ============================================================
+    // Cada QR identifica una mesa y cada visita es una sesión. Los
+    // clientes pueden reutilizar la sesión activa de su mesa y crear
+    // una nueva si no existe; SOLO caja cierra la sesión al confirmar
+    // el pago completo. Una sesión activa por mesa lo garantiza la
+    // transacción de apertura y la regla de mesas (activeSessionId).
+
+    match /sessions/{sessionId} {
+      allow read: if isActiveStaff()
+        || (isClient()
+          && resource.data.status == 'active'
+          && resource.data.tableId is string
+          && exists(/databases/$(database)/documents/tables/$(resource.data.tableId)));
+
+      allow create: if isClient()
+        && request.resource.data.keys().hasOnly(['tableId', 'status', 'createdAt', 'closedAt'])
+        && request.resource.data.tableId is string
+        && request.resource.data.tableId.size() > 0
+        && exists(/databases/$(database)/documents/tables/$(request.resource.data.tableId))
+        && request.resource.data.status == 'active'
+        && request.resource.data.closedAt == null
+        && request.resource.data.createdAt == request.time;
+
+      // Caja cierra la sesión (pago completo confirmado).
+      allow update: if hasAnyRole(['cashier', 'owner', 'admin'])
+        && isActiveStaff()
+        && resource.data.status == 'active'
+        && request.resource.data.status == 'closed'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'closedAt'])
+        && request.resource.data.closedAt == request.time;
+
+      allow delete: if isAdminLevel() && isActiveStaff();
+    }
+
+    // ============================================================
+    // PEDIDOS — /orders/{orderId}
+    // ============================================================
+    // El cliente envía SOLO identificadores, cantidades y notas, más
+    // la sesión de la mesa (sessionId) a la que pertenece la visita.
+    // Los precios viven en /products y el importe real lo calcula
+    // el personal (caja) desde datos confiables. totalAmount == 0
+    // en la creación: ningún campo monetario es confiable si viene
+    // del cliente.
+
+    function isValidOrderItem(i) {
+      return request.resource.data.items[i] is map
+        && request.resource.data.items[i].keys().hasOnly(['productId', 'name', 'quantity', 'note'])
+        && request.resource.data.items[i].productId is string
+        && request.resource.data.items[i].name is string
+        && request.resource.data.items[i].name.size() <= 120
+        && request.resource.data.items[i].productId is string
+        && exists(/databases/$(database)/documents/products/$(request.resource.data.items[i].productId))
+        && get(/databases/$(database)/documents/products/$(request.resource.data.items[i].productId)).data.isAvailable == true
+        && request.resource.data.items[i].quantity is number
+        && request.resource.data.items[i].quantity >= 1
+        && request.resource.data.items[i].quantity <= 20
+        && request.resource.data.items[i].note is string;
+    }
+
+    function sessionBelongsToTable(sessionId, tableId) {
+      return sessionId is string
+        && sessionId.size() > 0
+        && exists(/databases/$(database)/documents/sessions/$(sessionId))
+        && get(/databases/$(database)/documents/sessions/$(sessionId)).data.tableId == tableId
+        && get(/databases/$(database)/documents/sessions/$(sessionId)).data.status == 'active';
+    }
+
+    match /orders/{orderId} {
+      allow read: if (isClient() && resource.data.clientId == request.auth.uid)
+                   || isActiveStaff();
+
+      allow create: if isClient()
+        && request.resource.data.keys().hasOnly(['tableId', 'sessionId', 'clientId', 'items', 'totalAmount', 'status', 'notes', 'createdAt', 'acceptedAt', 'preparedAt', 'deliveredAt'])
+        && request.resource.data.clientId == request.auth.uid
+        && request.resource.data.tableId is string
+        && exists(/databases/$(database)/documents/tables/$(request.resource.data.tableId))
+        && sessionBelongsToTable(request.resource.data.sessionId, request.resource.data.tableId)
+        && request.resource.data.totalAmount == 0
+        && request.resource.data.status == 'pending_review'
+        && request.resource.data.notes is string
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.acceptedAt == null
+        && request.resource.data.preparedAt == null
+        && request.resource.data.deliveredAt == null
+        && request.resource.data.items is list
+        && request.resource.data.items.size() >= 1
+        && request.resource.data.items.size() <= 10
+        && (request.resource.data.items.size() < 1 || isValidOrderItem(0))
+        && (request.resource.data.items.size() < 2 || isValidOrderItem(1))
+        && (request.resource.data.items.size() < 3 || isValidOrderItem(2))
+        && (request.resource.data.items.size() < 4 || isValidOrderItem(3))
+        && (request.resource.data.items.size() < 5 || isValidOrderItem(4))
+        && (request.resource.data.items.size() < 6 || isValidOrderItem(5))
+        && (request.resource.data.items.size() < 7 || isValidOrderItem(6))
+        && (request.resource.data.items.size() < 8 || isValidOrderItem(7))
+        && (request.resource.data.items.size() < 9 || isValidOrderItem(8))
+        && (request.resource.data.items.size() < 10 || isValidOrderItem(9));
+
+      // Cocina: aceptar (pending_review -> accepted), preparar
+      // (accepted -> preparing) y marcar listo (preparing -> ready).
+      // Nunca puede marcar entregado ni pagado.
+      allow update: if hasRole('kitchen')
+        && isActiveStaff()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'acceptedAt', 'preparedAt'])
+        && (
+          (resource.data.status == 'pending_review' && request.resource.data.status == 'accepted')
+          || (resource.data.status == 'accepted' && request.resource.data.status == 'preparing')
+          || (resource.data.status == 'preparing' && request.resource.data.status == 'ready')
+        );
+
+      // Mesero: solo puede marcar como entregado un pedido listo.
+      allow update: if hasRole('waiter')
+        && isActiveStaff()
+        && resource.data.status == 'ready'
+        && request.resource.data.status == 'delivered'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'deliveredAt']);
+
+      // Caja: solo puede cerrar la cuenta (marcar pagado).
+      allow update: if hasRole('cashier')
+        && isActiveStaff()
+        && resource.data.status in ['delivered', 'pending_payment']
+        && request.resource.data.status == 'paid'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']);
+
+      allow update, delete: if isAdminLevel() && isActiveStaff();
+    }
+
+    // ============================================================
+    // PAGOS — /payments/{paymentId}
+    // ============================================================
+    // Cliente: informa pagos que quedan PENDIENTES de verificación.
+    // Nunca puede marcar paid. Cada pago lleva sessionId y tableId
+    // para que caja cuadre la cuenta de la visita completa.
+    // Caja: registra cobros (paid, vía transacción idempotente con ID
+    // derivado del pedido) y verifica Yape.
+
+    match /payments/{paymentId} {
+      allow read: if (isClient() && resource.data.clientId == request.auth.uid)
+                   || isActiveStaff();
+
+      function validSessionRef() {
+        return request.resource.data.sessionId is string
+          && request.resource.data.sessionId.size() > 0
+          && exists(/databases/$(database)/documents/sessions/$(request.resource.data.sessionId))
+          && get(/databases/$(database)/documents/sessions/$(request.resource.data.sessionId)).data.tableId == request.resource.data.tableId
+          && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.sessionId == request.resource.data.sessionId;
+      }
+
+      allow create: if (
+          // Aviso del cliente (queda pendiente de verificación)
+          (isClient()
+            && request.resource.data.keys().hasOnly(['orderId', 'sessionId', 'tableId', 'clientId', 'amount', 'method', 'status', 'reference', 'proofUrl', 'verifiedBy', 'verifiedAt', 'createdAt'])
+            && request.resource.data.clientId == request.auth.uid
+            && request.resource.data.orderId is string
+            && request.resource.data.orderId.size() > 0
+            && exists(/databases/$(database)/documents/orders/$(request.resource.data.orderId))
+            && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.clientId == request.auth.uid
+            && validSessionRef()
+            && request.resource.data.amount is number
+            && request.resource.data.amount > 0
+            && request.resource.data.method in ['cash', 'yape']
+            && request.resource.data.status in ['pending', 'pending_verification']
+            && request.resource.data.verifiedBy == null
+            && request.resource.data.verifiedAt == null
+            && request.resource.data.proofUrl == null
+            && request.resource.data.createdAt == request.time)
+          || (
+            // Cobro registrado por el personal en caja (efectivo, Yape
+            // u otro método). El clientId es el del pedido (no el del
+            // cajero). Ventas manuales usan orderId == 'manual'.
+            hasAnyRole(['cashier', 'owner', 'admin'])
+            && isActiveStaff()
+            && request.resource.data.keys().hasOnly(['orderId', 'sessionId', 'tableId', 'clientId', 'amount', 'method', 'status', 'reference', 'proofUrl', 'verifiedBy', 'verifiedAt', 'createdAt'])
+            && request.resource.data.method in ['cash', 'yape', 'other']
+            && request.resource.data.status == 'paid'
+            && request.resource.data.amount is number
+            && request.resource.data.amount > 0
+            && request.resource.data.clientId is string
+            && (request.resource.data.orderId == 'manual'
+              || (request.resource.data.orderId is string
+                && exists(/databases/$(database)/documents/orders/$(request.resource.data.orderId))))
+            && request.resource.data.verifiedBy == request.auth.uid
+            && request.resource.data.createdAt == request.time)
+        );
+
+      // Caja: verifica comprobantes pendientes (aprueba o rechaza).
+      allow update: if (hasRole('cashier')
+          && isActiveStaff()
+          && resource.data.status == 'pending_verification'
+          && request.resource.data.status in ['paid', 'rejected']
+          && request.resource.data.verifiedBy == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'verifiedBy', 'verifiedAt', 'amount']))
+        || (isAdminLevel() && isActiveStaff());
+
+      allow delete: if isAdminLevel() && isActiveStaff();
+    }
+
+    // ============================================================
+    // MESAS — /tables/{tableId}
+    // ============================================================
+    // activeSessionId apunta a la sesión abierta de la visita actual.
+    // Se escribe SOLO dentro de la transacción de apertura/cierre de
+    // sesión (clientes abren, caja cierra). Cocina/mesero solo cambian
+    // el estado visual (busy/free) al aceptar o entregar pedidos.
+
+    match /tables/{tableId} {
+      allow read: if isClient() || isActiveStaff();
+      allow create, delete: if isAdminLevel() && isActiveStaff();
+
+      // Abrir sesión: el cliente crea una nueva SOLO si la mesa no
+      // tiene ninguna activa (evita duplicados por escaneos simultáneos:
+      // la app resuelve esto con una transacción, las reglas refuerzan
+      // la condición). La sesión y la referencia en la mesa se escriben
+      // en el MISMO lote, así que la validación usa getAfter(): el
+      // estado de los documentos DESPUÉS de aplicar el lote. Cambiar
+      // de sesión activa a otra existente solo lo hace caja al cerrar
+      // la cuenta.
+      allow update: if (
+          (isClient()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['activeSessionId', 'status'])
+            && request.resource.data.activeSessionId is string
+            && request.resource.data.activeSessionId.size() > 0
+            && getAfter(/databases/$(database)/documents/sessions/$(request.resource.data.activeSessionId)).data.tableId == tableId
+            && getAfter(/databases/$(database)/documents/sessions/$(request.resource.data.activeSessionId)).data.status == 'active'
+            && (resource.data.activeSessionId == null
+              || resource.data.activeSessionId == ''
+              || !exists(/databases/$(database)/documents/sessions/$(resource.data.activeSessionId))
+              || get(/databases/$(database)/documents/sessions/$(resource.data.activeSessionId)).data.status != 'active'
+              || resource.data.activeSessionId == request.resource.data.activeSessionId))
+        )
+        || (
+          // Caja cierra la sesión y libera la mesa.
+          hasAnyRole(['cashier', 'owner', 'admin'])
+          && isActiveStaff()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['activeSessionId', 'status'])
+        )
+        || (
+          // Cocina y mesero solo mueven el estado visual de la mesa.
+          hasAnyRole(['kitchen', 'waiter', 'cashier', 'owner', 'admin'])
+          && isActiveStaff()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        )
+        || (isAdminLevel() && isActiveStaff());
+    }
+
+    // ============================================================
+    // SOLICITUDES DE ATENCIÓN — /service_requests/{requestId}
+    // ============================================================
+
+    match /service_requests/{requestId} {
+      allow read: if (isClient() && resource.data.clientId == request.auth.uid)
+                   || isActiveStaff();
+      allow create: if isClient()
+        && request.resource.data.clientId == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.request is string
+        && request.resource.data.request.size() >= 1
+        && request.resource.data.comment is string;
+      allow update: if (hasRole('waiter')
+          && isActiveStaff()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'attendedBy', 'attendedAt'])
+          && request.resource.data.status in ['attending', 'done'])
+        || (isAdminLevel() && isActiveStaff());
+      allow delete: if isAdminLevel() && isActiveStaff();
+    }
+
+    // ============================================================
+    // RESEÑAS PRIVADAS — /reviews/{reviewId}
+    // ============================================================
+    // El cliente solo crea; nunca lee (privacidad del feedback).
+    // Administración lee, responde y cambia el estado.
+
+    match /reviews/{reviewId} {
+      allow create: if isClient()
+        && request.resource.data.keys().hasOnly(['clientId', 'tableNumber', 'kind', 'rating', 'message', 'status', 'adminResponse', 'solution', 'createdAt'])
+        && request.resource.data.clientId == request.auth.uid
+        && request.resource.data.tableNumber is string
+        && request.resource.data.kind in ['comentario', 'sugerencia', 'queja']
+        && request.resource.data.rating is number
+        && request.resource.data.rating >= 1
+        && request.resource.data.rating <= 5
+        && request.resource.data.message is string
+        && request.resource.data.message.size() >= 3
+        && request.resource.data.message.size() <= 1000
+        && request.resource.data.status == 'pendiente'
+        && request.resource.data.adminResponse == null
+        && request.resource.data.solution == null
+        && request.resource.data.createdAt == request.time;
+
+      allow read: if isAdminLevel() && isActiveStaff();
+
+      allow update: if isAdminLevel() && isActiveStaff()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'adminResponse', 'solution', 'updatedAt'])
+        && request.resource.data.status in ['pendiente', 'en_revision', 'resuelto'];
+
+      allow delete: if isAdminLevel() && isActiveStaff();
+    }
+
+    // ============================================================
+    // ASISTENCIA — /attendance/{recordId}
+    // ============================================================
+    // Cada trabajador registra su propia entrada/salida.
+    // Los timestamps DEBEN ser el tiempo del servidor (no editables).
+    // Los registros históricos no pueden modificarse ni borrarse.
+
+    match /attendance/{recordId} {
+      allow read: if (isAdminLevel() && isActiveStaff())
+                   || (isStaff() && resource.data.employeeId == request.auth.uid);
+
+      allow create: if isStaff()
+        && isActiveStaff()
+        && request.resource.data.keys().hasOnly(['employeeId', 'employeeName', 'date', 'checkInAt', 'checkOutAt'])
+        && request.resource.data.employeeId == request.auth.uid
+        && request.resource.data.employeeName is string
+        && request.resource.data.date is string
+        && request.resource.data.date.size() == 10
+        && request.resource.data.checkInAt == request.time
+        && request.resource.data.checkOutAt == null;
+
+      // Solo marcar salida sobre un registro propio abierto.
+      allow update: if (isStaff()
+          && isActiveStaff()
+          && resource.data.employeeId == request.auth.uid
+          && resource.data.checkOutAt == null
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['checkOutAt'])
+          && request.resource.data.checkOutAt == request.time)
+        || (isAdminLevel() && isActiveStaff());
+
+      allow delete: if isAdminLevel() && isActiveStaff();
+    }
+
+    // ============================================================
+    // GASTOS E INSUMOS — /expenses/{expenseId}
+    // ============================================================
+
+    match /expenses/{expenseId} {
+      allow read, write: if isAdminLevel() && isActiveStaff();
+    }
+
+    // ============================================================
+    // OBSERVACIONES DE EMPLEADOS — /employee_notes/{noteId}
+    // ============================================================
+
+    match /employee_notes/{noteId} {
+      allow read, write: if isAdminLevel() && isActiveStaff();
+    }
+
+    // ============================================================
+    // REGISTROS DE AUDITORÍA — /audit_logs/{logId}
+    // ============================================================
+
+    match /audit_logs/{logId} {
+      allow read: if isAdminLevel() && isActiveStaff();
+      allow create: if false;
+      allow update, delete: if false;
+    }
+
+    // ============================================================
+    // DENEGACIÓN POR DEFECTO
+    // ============================================================
+
+    // ============================================================
+    // CLIENTES FRECUENTES — /clients/{uid}, /customers/{uid}, /users/{uid}
+    // ============================================================
+    match /clients/{uid} {
+      allow read, create, update: if isClient() && request.auth.uid == uid;
+      allow read: if isActiveStaff();
+    }
+
+    match /customers/{uid} {
+      allow read, create, update: if isClient() && request.auth.uid == uid;
+      allow read: if isActiveStaff();
+    }
+
+    match /users/{uid} {
+      allow read, create, update: if isClient() && request.auth.uid == uid;
+      allow read: if isActiveStaff();
+    }
+  }
+}

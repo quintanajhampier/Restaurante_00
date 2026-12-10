@@ -96,11 +96,11 @@ service cloud.firestore {
     // transacción de apertura y la regla de mesas (activeSessionId).
 
     match /sessions/{sessionId} {
-      allow read: if isActiveStaff()
-        || (isClient()
-          && resource.data.status == 'active'
-          && resource.data.tableId is string
-          && exists(/databases/$(database)/documents/tables/$(resource.data.tableId)));
+      // Las sesiones no contienen datos sensibles (mesa, estado,
+      // fechas): cualquier cliente autenticado puede leerlas. Esto es
+      // necesario porque abrir pedido y reabrir sesión validan la
+      // sesión de la mesa, incluida una recién cerrada por caja.
+      allow read: if isClient() || isActiveStaff();
 
       allow create: if isClient()
         && request.resource.data.keys().hasOnly(['tableId', 'status', 'createdAt', 'closedAt'])

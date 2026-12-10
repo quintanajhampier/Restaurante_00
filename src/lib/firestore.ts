@@ -258,30 +258,41 @@ function sessionFromDoc(d: { id: string; data(): DocData }): TableSession {
  * nunca termina con dos sesiones abiertas.
  */
 export async function ensureTableSession(tableId: string): Promise<TableSession> {
-  return runTransaction(db, async (tx) => {
-    const tableRef = doc(db, 'tables', tableId)
-    const tableSnap = await tx.get(tableRef)
-    if (!tableSnap.exists()) throw new Error('La mesa no existe.')
+  try {
+    return await runTransaction(db, async (tx) => {
+      const tableRef = doc(db, 'tables', tableId)
+      const tableSnap = await tx.get(tableRef)
+      if (!tableSnap.exists()) throw new Error('La mesa no existe.')
 
-    const activeId = tableSnap.data().activeSessionId
-    if (typeof activeId === 'string' && activeId) {
-      const sessionRef = doc(db, 'sessions', activeId)
-      const sessionSnap = await tx.get(sessionRef)
-      if (sessionSnap.exists() && sessionSnap.data().status === 'active') {
-        return sessionFromDoc(sessionSnap)
+      const activeId = tableSnap.data().activeSessionId
+      if (typeof activeId === 'string' && activeId) {
+        const sessionRef = doc(db, 'sessions', activeId)
+        const sessionSnap = await tx.get(sessionRef)
+        if (sessionSnap.exists() && sessionSnap.data().status === 'active') {
+          return sessionFromDoc(sessionSnap)
+        }
       }
-    }
 
-    const sessionRef = doc(collection(db, 'sessions'))
-    tx.set(sessionRef, {
-      tableId,
-      status: 'active',
-      createdAt: serverTimestamp(),
-      closedAt: null,
+      const sessionRef = doc(collection(db, 'sessions'))
+      tx.set(sessionRef, {
+        tableId,
+        status: 'active',
+        createdAt: serverTimestamp(),
+        closedAt: null,
+      })
+      tx.update(tableRef, { activeSessionId: sessionRef.id, status: 'busy' })
+      return sessionFromDoc({ id: sessionRef.id, data: () => ({ tableId, status: 'active' }) })
     })
-    tx.update(tableRef, { activeSessionId: sessionRef.id, status: 'busy' })
-    return sessionFromDoc({ id: sessionRef.id, data: () => ({ tableId, status: 'active' }) })
-  })
+  } catch (err) {
+    const code = (err as { code?: string })?.code ?? ''
+    if (code === 'permission-denied') {
+      throw new Error('El sistema no pudo abrir la sesión de la mesa. Si acabas de actualizar las reglas de seguridad, publícalas en la consola de Firebase y vuelve a intentar.')
+    }
+    if (code === 'unavailable' || code === 'failed-precondition') {
+      throw new Error('Sin conexión con el servidor. Revisa tu internet e inténtalo de nuevo.')
+    }
+    throw err instanceof Error ? err : new Error('No se pudo abrir la sesión de la mesa.')
+  }
 }
 
 export function subscribeSessions(onData: (sessions: TableSession[]) => void, onError?: (msg: string) => void): Unsubscribe {
