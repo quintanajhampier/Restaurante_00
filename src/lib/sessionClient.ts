@@ -1,6 +1,7 @@
 import { signInWithCustomToken } from 'firebase/auth'
 import { auth as authNullable } from './firebase'
 import type { Auth } from 'firebase/auth'
+import type { TableLinkStatus } from '../types'
 
 // La app solo monta estas vistas cuando firebaseInitError es null.
 const auth = authNullable as Auth

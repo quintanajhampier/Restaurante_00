@@ -4,7 +4,8 @@ import { LogoutButton } from './components/LogoutButton'
 import { Logo } from './components/Logo'
 import { TableGate } from './components/TableGate'
 import { useAuth } from './lib/auth'
-import { firebaseInitError } from './lib/firebase'
+import { auth as authNullable, firebaseInitError } from './lib/firebase'
+import type { Auth } from 'firebase/auth'
 import { LoginScreen } from './components/LoginScreen'
 import type { IconName, Role, PanelType, MenuItem, Category, TableInfo, Order, ServiceRequest, OrderItem, Payment, Expense, Review, AttendanceRecord, Employee, ExpenseCategory, ReviewKind, ReviewStatus } from './types'
 import { ROLE_LABELS } from './types'
@@ -64,6 +65,10 @@ function startOfWeek(): number {
 function startOfMonth(): number { const d = new Date(); d.setDate(1); d.setHours(0, 0, 0, 0); return d.getTime() }
 
 const fmtMoney = (n: number) => `S/ ${n.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+
+// La app solo monta vistas cuando Firebase inicializó bien, por lo que
+// la instancia de autenticación existe en todos los flujos que llegan aquí.
+const firebaseAuth = authNullable as Auth
 
 // Cronómetro en vivo: corre desde que se tomó el pedido y se detiene
 // cuando el mozo confirma la entrega (deliveredAt). Se redibuja cada segundo.
@@ -532,7 +537,7 @@ function TablesView() {
   // conservan los enlaces existentes entre recargas). Si la mesa es
   // nueva y aún no tiene credencial, se genera su enlace automáticamente.
   useEffect(() => {
-    const idTokenPromise = user?.getIdToken()
+    const idTokenPromise = firebaseAuth.currentUser?.getIdToken()
     if (!idTokenPromise) return
     let cancelled = false
     void idTokenPromise.then((token) => {
@@ -566,7 +571,7 @@ function TablesView() {
   const withToken = async (action: (token: string) => Promise<unknown>): Promise<boolean> => {
     setLinkError(null)
     try {
-      const idToken = await user?.getIdToken()
+      const idToken = await firebaseAuth.currentUser?.getIdToken()
       if (!idToken) { setLinkError('Inicia sesión de nuevo.'); return false }
       await action(idToken)
       return true
