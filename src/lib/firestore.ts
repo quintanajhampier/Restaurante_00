@@ -272,14 +272,23 @@ export function subscribeClientOrders(onData: (orders: Order[]) => void, onError
  * cantidad y notas. Las reglas validan contra /products que cada
  * ítem exista, esté disponible y tenga cantidad válida. El importe
  * real lo calcula caja al cobrar, leyendo los productos de Firestore.
+ * El pedido queda ligado a la sesión abierta de la mesa (sessionId);
+ * las reglas lo exigen para pedidos de cliente.
  */
 export async function createOrder(tableId: string, items: OrderItem[], notes: string): Promise<string> {
   const uid = auth.currentUser?.uid
   if (!uid) throw new Error('No hay usuario autenticado.')
   if (items.length === 0) throw new Error('El pedido está vacío.')
+
+  const session = loadStoredSession()
+  if (!session || session.tableId !== tableId) {
+    throw new Error('Tu sesión de mesa no está activa. Escanea el código QR de tu mesa de nuevo.')
+  }
+
   try {
     const docRef = await addDoc(collection(db, 'orders'), {
       tableId,
+      sessionId: session.sessionId,
       clientId: uid,
       items: items.map((i) => ({ productId: i.productId, name: i.name, quantity: i.quantity, note: i.note ?? '' })),
       totalAmount: 0,

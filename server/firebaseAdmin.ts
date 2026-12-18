@@ -29,12 +29,9 @@ export function getAdminAuth(): Auth {
   return getAuth(getAdminApp())
 }
 
-export function getAdminDb(): Firestore {
-  return getAdminDbCached()
-}
-
 let cachedDb: Firestore | null = null
-function getAdminDbCached(): Firestore {
+
+export function getAdminDb(): Firestore {
   if (!cachedDb) cachedDb = getFirestore(getAdminApp())
   return cachedDb
 }
@@ -63,7 +60,7 @@ export async function requireStaffRole(bearer: string | null, roles: string[]): 
   return { uid: decoded.uid, role: String(data.role) }
 }
 
-/** Token QR de alta entropía: 32 bytes aleatorios en base64url (~256 bits). */
+/** Token de enlace de alta entropía: 32 bytes aleatorios en base64url (~256 bits). */
 export function generateQrToken(): string {
   return crypto.randomBytes(32).toString('base64url')
 }
@@ -80,7 +77,7 @@ function encryptionKey(): Buffer {
   return key
 }
 
-/** Versión cifrada del token (AES-256-GCM) para poder re-descargar el mismo QR. */
+/** Versión cifrada del token (AES-256-GCM) para poder re-mostrar el mismo enlace. */
 export function encryptQrToken(token: string): string {
   const iv = crypto.randomBytes(12)
   const cipher = crypto.createCipheriv('aes-256-gcm', encryptionKey(), iv)

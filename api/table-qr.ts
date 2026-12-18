@@ -1,17 +1,17 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
-import { applyCors, sendError, readJsonBody, bearerOf } from '../apiUtils'
-import { FieldValue } from 'firebase-admin/firestore'
-import { getAdminApp, getAdminDb, requireStaffRole, generateQrToken, hashQrToken, encryptQrToken, decryptQrToken } from '../firebaseAdmin'
+import { applyCors, sendError, readJsonBody, bearerOf } from '../server/apiUtils'
+import { getAdminApp, getAdminDb, requireStaffRole, generateQrToken, hashQrToken, encryptQrToken, decryptQrToken, FieldValue } from '../server/firebaseAdmin'
 
 /**
  * POST /api/table-qr
- * Panel de administración: gestiona credenciales QR por mesa.
+ * Panel de administración: gestiona el enlace secreto de cada mesa.
  * Acciones:
- *  - status:  { tableId }                     -> { hasCredential, revoked }
- *  - generate:{ tableId }                     -> { qrToken } (solo esta vez)
- *  - reveal:  { tableId }                     -> { qrToken } (re-descarga, sin revocar)
- *  - revoke:  { tableId }                     -> { ok }
- *  - rotate:  { tableId }                     -> { qrToken } (revoca y genera nuevo)
+ *  - status:  { tableId }        -> { hasCredential, revoked }
+ *  - generate:{ tableId }        -> { qrToken } (solo esta vez, mesa nueva)
+ *  - reveal:  { tableId }        -> { qrToken } (vuelve a entregar el mismo enlace)
+ *  - revoke:  { tableId }        -> { ok } (invalida el enlace; la sesión abierta sigue hasta el pago)
+ *  - rotate:  { tableId }        -> { qrToken } (revoca y genera uno nuevo)
+ *  - delete:  { tableId }        -> { ok } (borra el enlace y cierra la sesión abierta)
  *
  * Autorización: solo personal activo con rol owner o admin.
  * El token vuelve en claro SOLO en la respuesta al administrador;
@@ -32,7 +32,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const code = err instanceof Error ? err.message : ''
     if (code === 'UNAUTHENTICATED') { sendError(res, 401, 'Inicia sesión de nuevo.'); return }
     if (code === 'SERVER_MISCONFIGURED') { sendError(res, 500, 'El servidor no está configurado. Revisa los Secrets de Vercel.'); return }
-    sendError(res, 403, 'Solo el administrador puede gestionar los códigos QR.')
+    sendError(res, 403, 'Solo el administrador puede gestionar los enlaces de mesa.')
     return
   }
 
@@ -61,32 +61,46 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (!tableSnap.exists) { sendError(res, 404, 'La mesa no existe.'); return }
 
       const token = generateQrToken()
-      const tokenHash = hashQrToken(token)
-      const encrypted = encryptQrToken(token)
-
       await credRef.set({
-        tokenHash,
-        encryptedToken: encrypted,
+        tokenHash: hashQrToken(token),
+        encryptedToken: encryptQrToken(token),
         revoked: false,
         rotatedAt: FieldValue.serverTimestamp(),
       }, { merge: true })
 
-      res.status(200).json({ qrToken })
+      res.status(200).json({ qrToken: token })
       return
     }
 
     if (action === 'reveal') {
       const snap = await credRef.get()
-      if (!snap.exists) { sendError(res, 404, 'Esta mesa aún no tiene un QR generado.'); return }
+      if (!snap.exists) { sendError(res, 404, 'Esta mesa aún no tiene un enlace generado.'); return }
       const data = snap.data() ?? {}
-      if (data.revoked === true) { sendError(res, 409, 'El QR de esta mesa está revocado. Regénéralo primero.'); return }
+      if (data.revoked === true) { sendError(res, 409, 'El enlace de esta mesa está revocado. Regénéralo primero.'); return }
       const token = decryptQrToken(String(data.encryptedToken ?? ''))
       res.status(200).json({ qrToken: token })
       return
     }
 
     if (action === 'revoke') {
+      // Invalida el enlace para nuevos accesos. La sesión ya abierta
+      // continúa hasta que caja cierre la cuenta.
       await credRef.set({ revoked: true, revokedAt: FieldValue.serverTimestamp() }, { merge: true })
+      res.status(200).json({ ok: true })
+      return
+    }
+
+    if (action === 'delete') {
+      // La mesa se elimina: el enlace deja de existir y la sesión
+      // abierta de la mesa se cierra de inmediato.
+      const openSessions = await db.collection('table_sessions')
+        .where('tableId', '==', tableId)
+        .where('status', '==', 'open')
+        .get()
+      const batch = db.batch()
+      openSessions.forEach((s) => batch.update(s.ref, { status: 'closed', closedAt: FieldValue.serverTimestamp() }))
+      batch.delete(credRef)
+      await batch.commit()
       res.status(200).json({ ok: true })
       return
     }
@@ -96,6 +110,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const code = err instanceof Error ? err.message : 'UNKNOWN'
     if (code === 'SERVER_MISCONFIGURED') { sendError(res, 500, 'El servidor no está configurado. Revisa los Secrets de Vercel.'); return }
     console.error('[table-qr] error:', code)
-    sendError(res, 500, 'No se pudo procesar la operación del QR.')
+    sendError(res, 500, 'No se pudo procesar la operación del enlace.')
   }
 }

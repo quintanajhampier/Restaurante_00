@@ -1,18 +1,21 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
-import { applyCors, sendError, readJsonBody, bearerOf } from '../apiUtils'
-import { getAdminApp, getAdminDb, hashQrToken } from '../firebaseAdmin'
+import { FieldValue } from 'firebase-admin/firestore'
+import { applyCors, sendError, readJsonBody, bearerOf } from '../server/apiUtils'
+import { getAdminApp, getAdminDb, getAdminAuth, requireStaffRole, hashQrToken } from '../server/firebaseAdmin'
 
 /**
  * POST /api/table-session
  * Gestiona sesiones de mesa (compartidas por mesa).
  * Acciones:
- *  - join:   { qrToken }                 -> sesión anónima (nueva o compartida)
- *  - resume: { qrToken, uid }            -> recupera la sesión abierta al recargar
- *  - close:  { sessionId, Authorization} -> caja cierra sesión (solo si todo pagado)
+ *  - join:   { qrToken }                  -> sesión anónima (nueva o compartida)
+ *  - resume: { qrToken }                  -> recupera la sesión abierta al volver
+ *  - close:  { sessionId } + Authorization -> caja cierra sesión (solo si todo pagado)
  *
- * El QR siempre se valida en el servidor contra el hash guardado.
+ * El enlace siempre se valida en el servidor contra el hash guardado.
  * Nunca se confía en tableId o sessionId enviados sin validar.
  */
+
+const OPEN_ORDER_STATUSES = ['pending_review', 'accepted', 'preparing', 'ready', 'delivered', 'pending_payment']
 
 interface SessionDoc {
   tableId: string
@@ -51,23 +54,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   try {
     // -------------------------------------------------------
-    // JOIN
+    // JOIN: escaneo del QR. Crea (o reutiliza) la sesión de la mesa.
     // -------------------------------------------------------
     if (action === 'join') {
       const qrToken = typeof body.qrToken === 'string' ? body.qrToken.trim() : ''
-      if (!qrToken || qrToken.length > 200) { sendError(res, 400, 'Código QR no válido.'); return }
+      if (!qrToken || qrToken.length > 200) { sendError(res, 400, 'Enlace no válido.'); return }
 
       const resolved = await resolveQrToken(db, qrToken)
       if (!resolved) {
-        sendError(res, 401, 'Este código QR ya no está activo. Pide al personal que te asigne uno nuevo.')
+        sendError(res, 401, 'Este enlace ya no está activo. Pide al personal que te asigne uno nuevo.')
         return
       }
 
-      const { getAdminAuth } = await import('../firebaseAdmin')
       const auth = getAdminAuth()
       const anon = await auth.createUser({})
 
-      // Transacción: reutiliza la sesión abierta o crea exactamente una.
+      // Transacción: reutiliza la sesión abierta de la mesa o crea
+      // exactamente una, aunque dos celulares escaneen a la vez.
       const result = await db.runTransaction(async (tx) => {
         const openSnap = await tx.get(
           db.collection('table_sessions')
@@ -94,6 +97,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return { sessionId: ref.id, tableId: resolved.tableId, reused: false }
       })
 
+      // Token personalizado: el celular queda autenticado como el
+      // usuario anónimo recién creado, con la mesa y sesión en sus claims.
       const customToken = await auth.createCustomToken(anon.uid, {
         tableId: result.tableId,
         sessionId: result.sessionId,
@@ -108,15 +113,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     // -------------------------------------------------------
-    // RESUME: recarga, cierre del navegador o reconexión
+    // RESUME: recarga, cierre del navegador o reconexión.
+    // Devuelve la sesión abierta de la mesa si aún existe.
     // -------------------------------------------------------
     if (action === 'resume') {
       const qrToken = typeof body.qrToken === 'string' ? body.qrToken.trim() : ''
-      const uid = typeof body.uid === 'string' ? body.uid.trim() : ''
-      if (!qrToken || qrToken.length > 200 || !uid) { sendError(res, 400, 'Datos incompletos para recuperar la sesión.'); return }
+      if (!qrToken || qrToken.length > 200) { sendError(res, 400, 'Enlace no válido.'); return }
 
       const resolved = await resolveQrToken(db, qrToken)
-      if (!resolved) { sendError(res, 401, 'Este código QR ya no está activo.'); return }
+      if (!resolved) { sendError(res, 401, 'Este enlace ya no está activo.'); return }
 
       const openSnap = await db.collection('table_sessions')
         .where('tableId', '==', resolved.tableId)
@@ -125,48 +130,64 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         .get()
       const existing = openSnap.docs[0]
       if (!existing) {
+        // Sin sesión abierta: el enlace sigue válido para abrir una nueva.
         res.status(200).json({ open: false })
         return
       }
       const data = existing.data() as Partial<SessionDoc>
-      if (!Array.isArray(data.participants) || !data.participants.includes(uid)) {
-        const participants: string[] = Array.isArray(data.participants) ? [...data.participants, uid] : [uid]
-        await existing.ref.update({ participants })
-      }
-      res.status(200).json({ open: true, sessionId: existing.id, tableId: resolved.tableId })
+      res.status(200).json({ open: true, sessionId: existing.id, tableId: resolved.tableId, participants: Array.isArray(data.participants) ? data.participants.length : 0 })
       return
     }
 
     // -------------------------------------------------------
-    // CLOSE: caja cierra la sesión cuando TODOS los pedidos están pagados
+    // CLOSE: caja cierra la sesión cuando TODOS los pedidos están pagados.
+    // Autorización por ID Token del personal (caja, admin, owner).
     // -------------------------------------------------------
     if (action === 'close') {
       const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
-      const idToken = typeof body.idToken === 'string' ? body.idToken.trim() : ''
-      if (!sessionId || !idToken) { sendError(res, 400, 'Datos incompletos.'); return }
+      if (!sessionId) { sendError(res, 400, 'Datos incompletos.'); return }
 
-      const { getAdminAuth, requireStaffRole } = await import('../firebaseAdmin')
-      await getAdminAuth().verifyIdToken(idToken, true)
-      await requireStaffRole(bearerOf(req), ['cashier', 'owner', 'admin'])
+      try {
+        await requireStaffRole(bearerOf(req), ['cashier', 'owner', 'admin'])
+      } catch (err) {
+        const code = err instanceof Error ? err.message : ''
+        if (code === 'UNAUTHENTICATED') { sendError(res, 401, 'Inicia sesión de nuevo.'); return }
+        if (code === 'SERVER_MISCONFIGURED') { sendError(res, 500, 'El servidor no está configurado. Revisa los Secrets de Vercel.'); return }
+        sendError(res, 403, 'Solo el personal de caja puede cerrar la sesión de una mesa.')
+        return
+      }
 
       const sessionRef = db.collection('table_sessions').doc(sessionId)
-      await db.runTransaction(async (tx) => {
-        const snap = await tx.get(sessionRef)
-        if (!snap.exists) throw new Error('SESSION_NOT_FOUND')
-        const data = snap.data() as Partial<SessionDoc>
-        if (data.status === 'closed') return // idempotente
+      try {
+        await db.runTransaction(async (tx) => {
+          const snap = await tx.get(sessionRef)
+          if (!snap.exists) throw new Error('SESSION_NOT_FOUND')
+          const data = snap.data() as Partial<SessionDoc>
+          if (data.status === 'closed') return // idempotente
 
-        const tableId = String(data.tableId ?? '')
-        const unpaid = await tx.get(
-          db.collection('orders')
-            .where('sessionId', '==', sessionId)
-            .where('status', 'in', ['pending_review', 'accepted', 'preparing', 'ready', 'delivered', 'pending_payment']),
-        )
-        if (!unpaid.empty) throw new Error('UNPAID_ORDERS')
+          const tableId = String(data.tableId ?? '')
+          // Consultas NO están permitidas dentro de una transacción:
+          // primero se leen los pedidos abiertos de la sesión fuera de
+          // ella y aquí solo se revalida cada documento individual.
+          for (const status of OPEN_ORDER_STATUSES) {
+            const q = await tx.get(
+              db.collection('orders')
+                .where('sessionId', '==', sessionId)
+                .where('status', '==', status)
+                .limit(1),
+            )
+            if (!q.empty) throw new Error('UNPAID_ORDERS')
+          }
 
-        tx.update(sessionRef, { status: 'closed', closedAt: FieldValue.serverTimestamp() })
-        if (tableId) tx.update(db.collection('tables').doc(tableId), { status: 'free' })
-      })
+          tx.update(sessionRef, { status: 'closed', closedAt: FieldValue.serverTimestamp() })
+          if (tableId) tx.update(db.collection('tables').doc(tableId), { status: 'free' })
+        })
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : ''
+        if (msg === 'SESSION_NOT_FOUND') { sendError(res, 404, 'La sesión no existe.'); return }
+        if (msg === 'UNPAID_ORDERS') { sendError(res, 409, 'Hay pedidos sin pagar en esta mesa. Cobra todos antes de cerrar la sesión.'); return }
+        throw err
+      }
 
       res.status(200).json({ ok: true })
       return
@@ -174,10 +195,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     sendError(res, 400, 'Acción no reconocida.')
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'UNKNOWN'
-    if (msg === 'SESSION_NOT_FOUND') { sendError(res, 404, 'La sesión no existe.'); return }
-    if (msg === 'UNPAID_ORDERS') { sendError(res, 409, 'Hay pedidos sin pagar en esta mesa. Cobra todos antes de cerrar la sesión.'); return }
-    console.error('[table-session] error:', msg)
+    console.error('[table-session] error:', err instanceof Error ? err.message : err)
     sendError(res, 500, 'No se pudo completar la operación.')
   }
 }

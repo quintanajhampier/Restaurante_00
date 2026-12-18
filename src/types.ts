@@ -115,6 +115,7 @@ export interface OrderItem {
 export interface Order {
   id: string
   tableId: string
+  sessionId: string
   clientId: string
   items: OrderItem[]
   totalAmount: number
@@ -192,6 +193,7 @@ export interface AttendanceRecord {
 export interface ServiceRequest {
   id: string
   tableId: string
+  sessionId: string
   tableNumber: string
   clientId: string
   request: string
@@ -200,4 +202,18 @@ export interface ServiceRequest {
   attendedBy: string | null
   attendedAt: number | null
   createdAt: number
+}
+
+// Estado del enlace de una mesa, consultado por Admin vía /api/table-qr.
+export interface TableLinkStatus {
+  hasCredential: boolean
+  revoked: boolean
+  url: string | null
+}
+
+// Sesión activa de mesa entregada por /api/table-session.
+export interface TableSessionInfo {
+  sessionId: string
+  tableId: string
+  tableNumber: string
 }

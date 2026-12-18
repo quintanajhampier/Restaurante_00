@@ -1,5 +1,7 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 
+// Orígenes permitidos: localhost en desarrollo y cualquier preview o
+// producción publicada en vercel.app. Sin comodines abiertos.
 const ALLOWED_ORIGINS = [
   'http://localhost:8443',
   'https://localhost:8443',
@@ -7,8 +9,8 @@ const ALLOWED_ORIGINS = [
 
 export function applyCors(req: VercelRequest, res: VercelResponse): void {
   const origin = req.headers.origin ?? ''
-  const isVercelPreview = /\.vercel\.app$/.test(origin)
-  const allowed = ALLOWED_ORIGINS.includes(origin) || isVercelPreview
+  const isVercelApp = /\.vercel\.app$/.test(origin)
+  const allowed = ALLOWED_ORIGINS.includes(origin) || isVercelApp
   res.setHeader('Access-Control-Allow-Origin', allowed ? origin : ALLOWED_ORIGINS[0])
   res.setHeader('Vary', 'Origin')
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS')
