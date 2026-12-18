@@ -671,7 +671,7 @@ function TablesView() {
           </div>
          </>}
       </div>
-    </article>}})}</div>}
+    </article>})}</div>}
     {showForm && <div className="modal-backdrop" onClick={() => setShowForm(false)}>
       <div className="product-form-modal" onClick={(e) => e.stopPropagation()}>
         <div className="form-modal-head"><h2>Nueva mesa</h2><button className="modal-close" onClick={() => setShowForm(false)}><Icon name="close" size={18}/></button></div>
