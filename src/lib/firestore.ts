@@ -16,7 +16,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore'
 import { db as dbNullable, auth as authNullable } from './firebase'
-import { loadStoredSession } from './sessionClient'
+import { loadStoredSession, closeTableSession } from './sessionClient'
 import type { Firestore } from 'firebase/firestore'
 import type { Auth } from 'firebase/auth'
 import type {
@@ -34,6 +34,7 @@ function orderFromDoc(d: { id: string; data(): Record<string, unknown> }): Order
   return {
     id: d.id,
     tableId: data.tableId ?? '',
+    sessionId: data.sessionId ?? '',
     clientId: data.clientId ?? '',
     items: data.items ?? [],
     totalAmount: data.totalAmount ?? 0,
@@ -558,6 +559,44 @@ export async function verifyPayment(id: string, status: 'paid' | 'rejected'): Pr
     if (err instanceof Error && (err.message.includes('procesado') || err.message.includes('no existe'))) throw err
     throw paymentError(err)
   }
+}
+
+/**
+ * Cierra la sesión de la mesa SOLO cuando todos sus pedidos están
+ * pagados (o cancelados). El cierre real lo hace el backend, que
+ * revalida el estado de la sesión y sus pedidos.
+ */
+async function closeSessionIfFullyPaid(sessionId: string): Promise<void> {
+  if (!sessionId) return
+  try {
+    const q = await getDocs(query(collection(db, 'orders'), where('sessionId', '==', sessionId)))
+    const hasUnpaid = q.docs.some((d) => {
+      const status = (d.data().status as string) ?? ''
+      return !['paid', 'cancelled'].includes(status)
+    })
+    if (hasUnpaid) return
+    const token = await auth.currentUser?.getIdToken()
+    if (token) await closeTableSession(sessionId, token)
+  } catch (err) {
+    console.error('[sessions] no se pudo cerrar la sesión:', err)
+  }
+}
+
+/** Cobro de caja que además cierra la sesión si era el último pedido. */
+export async function registerCashPaymentWithSession(
+  orderId: string,
+  method: 'cash' | 'yape' | 'other' = 'cash',
+  reference = '',
+  sessionId = '',
+): Promise<void> {
+  await registerCashPayment(orderId, method, reference)
+  await closeSessionIfFullyPaid(sessionId)
+}
+
+/** Verificación de comprobante que además cierra la sesión si corresponde. */
+export async function verifyPaymentWithSession(id: string, status: 'paid' | 'rejected', sessionId = ''): Promise<void> {
+  await verifyPayment(id, status)
+  await closeSessionIfFullyPaid(sessionId)
 }
 // ------------------------------------------------------------------
 // GASTOS E INSUMOS

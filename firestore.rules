@@ -115,10 +115,18 @@ service cloud.firestore {
                    || isActiveStaff();
 
       allow create: if isClient()
-        && request.resource.data.keys().hasOnly(['tableId', 'clientId', 'items', 'totalAmount', 'status', 'notes', 'createdAt', 'acceptedAt', 'preparedAt', 'deliveredAt'])
+        && request.resource.data.keys().hasOnly(['tableId', 'sessionId', 'clientId', 'items', 'totalAmount', 'status', 'notes', 'createdAt', 'acceptedAt', 'preparedAt', 'deliveredAt'])
         && request.resource.data.clientId == request.auth.uid
         && request.resource.data.tableId is string
         && exists(/databases/$(database)/documents/tables/$(request.resource.data.tableId))
+        // El pedido debe ligarse a una sesión abierta de ESA mesa, y el
+        // cliente debe ser participante de esa sesión.
+        && request.resource.data.sessionId is string
+        && request.resource.data.sessionId.size() > 0
+        && exists(/databases/$(database)/documents/table_sessions/$(request.resource.data.sessionId))
+        && get(/databases/$(database)/documents/table_sessions/$(request.resource.data.sessionId)).data.status == 'open'
+        && get(/databases/$(database)/documents/table_sessions/$(request.resource.data.sessionId)).data.tableId == request.resource.data.tableId
+        && request.auth.uid in get(/databases/$(database)/documents/table_sessions/$(request.resource.data.sessionId)).data.participants
         && request.resource.data.totalAmount == 0
         && request.resource.data.status == 'pending_review'
         && request.resource.data.notes is string
@@ -236,6 +244,30 @@ service cloud.firestore {
     match /tables/{tableId} {
       allow read: if isClient() || isActiveStaff();
       allow create, update, delete: if isAdminLevel() && isActiveStaff();
+    }
+
+    // ============================================================
+    // ENLACES DE MESA (credenciales) — /table_credentials/{tableId}
+    // ============================================================
+    // Solo el backend (Admin SDK) lee o escribe estas credenciales:
+    // contienen el hash y la versión cifrada del token del enlace.
+    // Ningún cliente ni miembro del personal puede leerlas.
+
+    match /table_credentials/{tableId} {
+      allow read, write: if false;
+    }
+
+    // ============================================================
+    // SESIONES DE MESA — /table_sessions/{sessionId}
+    // ============================================================
+    // Las crea y cierra exclusivamente el backend. El participante de
+    // una sesión (miembro anónimo de la mesa) puede leerla para saber
+    // si sigue activa; nadie puede manipular mesa, estado o miembros.
+
+    match /table_sessions/{sessionId} {
+      allow read: if isClient()
+        && request.auth.uid in resource.data.participants;
+      allow write: if false;
     }
 
     // ============================================================

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { qrTokenFromLocation, joinTableSession, resumeTableSession, clearStoredSession } from '../lib/sessionClient'
+import { qrTokenFromLocation, joinTableSession, clearStoredSession } from '../lib/sessionClient'
 import { useAuth } from '../lib/auth'
 import { Icon } from './Icon'
 import { Logo } from './Logo'
@@ -27,13 +27,10 @@ export function TableGate({ onReady }: { onReady: () => void }) {
     let cancelled = false
     const run = async () => {
       try {
-        // 1. ¿Hay sesión abierta para este enlace? (recarga / re-escaneo)
-        const resumed = await resumeTableSession(token)
-        if (cancelled) return
-        if (!resumed) {
-          // 2. Sin sesión abierta: crea una nueva (el enlace sigue válido).
-          await joinTableSession(token)
-        }
+        // El servidor reutiliza la sesión abierta de la mesa (si existe) o
+        // crea exactamente una, y deja el celular autenticado para ella.
+        // Cubre primer escaneo, recarga y re-escaneo tras perder la sesión.
+        await joinTableSession(token)
         if (!cancelled) onReady()
       } catch (err) {
         if (cancelled) return

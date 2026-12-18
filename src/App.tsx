@@ -10,7 +10,7 @@ import type { IconName, Role, PanelType, MenuItem, Category, TableInfo, Order, S
 import { ROLE_LABELS } from './types'
 import {
   subscribeProducts, subscribeAvailableProducts, subscribeCategories,
-  subscribeTables, subscribeOrders, subscribeClientOrders, subscribeMyServiceRequests,
+  subscribeTables, subscribeOrders, subscribeClientOrders, subscribeServiceRequests, subscribeMyServiceRequests,
   createProduct, updateProduct, deleteProduct, createCategory, deleteCategory,
   createTable, deleteTable,
   createOrder, updateOrderStatus,
@@ -23,6 +23,7 @@ import {
 } from './lib/firestore'
 import {
   fetchTableLink, generateTableLink, rotateTableLink, revokeTableLink, deleteTableLink,
+  loadStoredSession,
 } from './lib/sessionClient'
 
 const adminNav = [
@@ -671,7 +672,7 @@ function TablesView() {
           </div>
          </>}
       </div>
-    </article>}})}</div>}
+    </article>})}</div>}
     {showForm && <div className="modal-backdrop" onClick={() => setShowForm(false)}>
       <div className="product-form-modal" onClick={(e) => e.stopPropagation()}>
         <div className="form-modal-head"><h2>Nueva mesa</h2><button className="modal-close" onClick={() => setShowForm(false)}><Icon name="close" size={18}/></button></div>
@@ -1184,7 +1185,11 @@ function CashierApp({ role }: { role: Role }) {
     setActingId(paymentId)
     setError(null)
     try {
-      await verifyPayment(paymentId, status)
+      // Al aprobar un pago, la sesión de la mesa puede quedar lista
+      // para cerrarse si era el último pedido pendiente.
+      const payment = payments.find((p) => p.id === paymentId)
+      const order = orders.find((o) => o.id === payment?.orderId)
+      await verifyPaymentWithSession(paymentId, status, order?.sessionId ?? '')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error al actualizar el pago.')
     } finally {
@@ -1196,7 +1201,7 @@ function CashierApp({ role }: { role: Role }) {
     setActingId(order.id)
     setError(null)
     try {
-      await registerCashPayment(order.id, method, reference.trim())
+      await registerCashPaymentWithSession(order.id, method, reference.trim(), order.sessionId)
       setPaying(null)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error al registrar el pago.')

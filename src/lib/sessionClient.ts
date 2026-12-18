@@ -91,19 +91,6 @@ export async function joinTableSession(qrToken: string): Promise<JoinResult> {
 }
 
 /**
- * Recupera la sesión activa de la mesa tras recargar o reabrir el
- * navegador. Devuelve null si no hay sesión abierta para ese enlace.
- */
-export async function resumeTableSession(qrToken: string): Promise<JoinResult | null> {
-  const data = await apiPost<{ open: boolean; sessionId?: string; tableId?: string }>(
-    '/api/table-session', { action: 'resume', qrToken })
-  if (!data.open || !data.sessionId || !data.tableId) return null
-  const session = { sessionId: data.sessionId, tableId: data.tableId }
-  storeSession(session)
-  return session
-}
-
-/**
  * Caja cierra la sesión de la mesa cuando todos sus pedidos están pagados.
  * Autorizada con el ID Token del personal (caja, admin, owner).
  */

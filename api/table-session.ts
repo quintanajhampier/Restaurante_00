@@ -113,33 +113,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     // -------------------------------------------------------
-    // RESUME: recarga, cierre del navegador o reconexión.
-    // Devuelve la sesión abierta de la mesa si aún existe.
-    // -------------------------------------------------------
-    if (action === 'resume') {
-      const qrToken = typeof body.qrToken === 'string' ? body.qrToken.trim() : ''
-      if (!qrToken || qrToken.length > 200) { sendError(res, 400, 'Enlace no válido.'); return }
-
-      const resolved = await resolveQrToken(db, qrToken)
-      if (!resolved) { sendError(res, 401, 'Este enlace ya no está activo.'); return }
-
-      const openSnap = await db.collection('table_sessions')
-        .where('tableId', '==', resolved.tableId)
-        .where('status', '==', 'open')
-        .limit(1)
-        .get()
-      const existing = openSnap.docs[0]
-      if (!existing) {
-        // Sin sesión abierta: el enlace sigue válido para abrir una nueva.
-        res.status(200).json({ open: false })
-        return
-      }
-      const data = existing.data() as Partial<SessionDoc>
-      res.status(200).json({ open: true, sessionId: existing.id, tableId: resolved.tableId, participants: Array.isArray(data.participants) ? data.participants.length : 0 })
-      return
-    }
-
-    // -------------------------------------------------------
     // CLOSE: caja cierra la sesión cuando TODOS los pedidos están pagados.
     // Autorización por ID Token del personal (caja, admin, owner).
     // -------------------------------------------------------
