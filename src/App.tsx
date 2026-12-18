@@ -10,7 +10,7 @@ import type { IconName, Role, PanelType, MenuItem, Category, TableInfo, Order, S
 import { ROLE_LABELS } from './types'
 import {
   subscribeProducts, subscribeAvailableProducts, subscribeCategories,
-  subscribeTables, subscribeOrders, subscribeClientOrders, subscribeMyServiceRequests,
+  subscribeTables, subscribeOrders, subscribeClientOrders, subscribeServiceRequests, subscribeMyServiceRequests,
   createProduct, updateProduct, deleteProduct, createCategory, deleteCategory,
   createTable, deleteTable,
   createOrder, updateOrderStatus,
@@ -22,7 +22,7 @@ import {
   updateEmployeeStatus, createEmployeeRecord,
 } from './lib/firestore'
 import {
-  fetchTableLink, generateTableLink, rotateTableLink, revokeTableLink, deleteTableLink,
+  fetchTableLink, generateTableLink, rotateTableLink, revokeTableLink, deleteTableLink, loadStoredSession,
 } from './lib/sessionClient'
 
 const adminNav = [
