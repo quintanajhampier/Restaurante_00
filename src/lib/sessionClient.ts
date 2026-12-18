@@ -76,6 +76,10 @@ export interface JoinResult {
   sessionId: string
 }
 
+export interface ResumeResult {
+  valid: boolean
+}
+
 /**
  * Escaneo del enlace: valida el token en el servidor, crea (o reutiliza)
  * la sesión de la mesa y deja el celular autenticado con Firebase
@@ -89,6 +93,17 @@ export async function joinTableSession(qrToken: string): Promise<JoinResult> {
   const session = { sessionId: data.sessionId, tableId: data.tableId }
   storeSession(session)
   return session
+}
+
+/**
+ * Valida contra el servidor la sesión guardada en este celular:
+ * sigue abierta y pertenece a la mesa del enlace escaneado.
+ * Sirve para recargar, reabrir el navegador o re-escanear el enlace.
+ */
+export async function resumeTableSession(qrToken: string, storedSessionId: string): Promise<ResumeResult> {
+  const data = await apiPost<{ valid: boolean }>('/api/table-session',
+    { action: 'resume', qrToken, storedSessionId })
+  return { valid: data.valid === true }
 }
 
 /**

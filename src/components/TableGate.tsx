@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react'
-import { qrTokenFromLocation, joinTableSession, clearStoredSession } from '../lib/sessionClient'
+import {
+  qrTokenFromLocation, joinTableSession, resumeTableSession,
+  loadStoredSession, clearStoredSession,
+} from '../lib/sessionClient'
 import { useAuth } from '../lib/auth'
 import { Icon } from './Icon'
 import { Logo } from './Logo'
@@ -27,16 +30,23 @@ export function TableGate({ onReady }: { onReady: () => void }) {
     let cancelled = false
     const run = async () => {
       try {
-        // El servidor reutiliza la sesión abierta de la mesa (si existe) o
-        // crea exactamente una, y deja el celular autenticado para ella.
-        // Cubre primer escaneo, recarga y re-escaneo tras perder la sesión.
-        await joinTableSession(token)
+        // 1. ¿Hay una sesión guardada en este celular y sigue abierta?
+        // (recarga, cierre del navegador, reinicio del celular)
+        const stored = loadStoredSession()
+        if (stored) {
+          const resumed = await resumeTableSession(token, stored.sessionId)
+          if (cancelled) return
+          if (resumed.valid) { onReady(); return }
+        }
+        // 2. Sin sesión guardada válida: el servidor reutiliza la sesión
+        // abierta de la mesa o crea exactamente una, y autentica el celular
+        // para ella. Cubre primer escaneo y sesión cerrada por caja.
+        const joined = await joinTableSession(token)
         if (!cancelled) onReady()
       } catch (err) {
         if (cancelled) return
         setMessage(err instanceof Error ? err.message : 'No se pudo abrir el menú de la mesa.')
         setStatus('error')
-        // Sesión local obsoleta: sin ella la app no permite pedir.
         clearStoredSession()
       }
     }

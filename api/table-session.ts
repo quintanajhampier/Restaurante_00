@@ -113,6 +113,77 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     // -------------------------------------------------------
+    // RESUME: recarga, cierre del navegador o re-escaneo. Valida la
+    // sesión guardada en el celular contra la base de datos: si sigue
+    // abierta y el celular es participante, entra directo. Si la sesión
+    // fue cerrada por caja, se abre (o reutiliza) una nueva.
+    // -------------------------------------------------------
+    if (action === 'resume') {
+      const qrToken = typeof body.qrToken === 'string' ? body.qrToken.trim() : ''
+      const storedSessionId = typeof body.storedSessionId === 'string' ? body.storedSessionId.trim() : ''
+      if (!qrToken || qrToken.length > 200) { sendError(res, 400, 'Enlace no válido.'); return }
+
+      const resolved = await resolveQrToken(db, qrToken)
+      if (!resolved) {
+        sendError(res, 401, 'Este enlace ya no está activo. Pide al personal que te asigne uno nuevo.')
+        return
+      }
+
+      // Sesión guardada sigue abierta y este enlace corresponde a su mesa.
+      let storedValid = false
+      if (storedSessionId) {
+        const storedSnap = await db.collection('table_sessions').doc(storedSessionId).get()
+        if (storedSnap.exists) {
+          const data = storedSnap.data() as Partial<SessionDoc> | undefined
+          storedValid = data?.status === 'open' && data?.tableId === resolved.tableId
+        }
+      }
+
+      if (storedValid) {
+        const session = { sessionId: storedSessionId, tableId: resolved.tableId }
+        res.status(200).json({ valid: true, ...session })
+        return
+      }
+
+      // La sesión guardada ya no sirve (cerrada, de otra mesa o inexistente):
+      // une al celular a la sesión abierta de la mesa o crea una nueva.
+      const auth = getAdminAuth()
+      const anon = await auth.createUser({})
+      const result = await db.runTransaction(async (tx) => {
+        const openSnap = await tx.get(
+          db.collection('table_sessions')
+            .where('tableId', '==', resolved.tableId)
+            .where('status', '==', 'open')
+            .limit(1),
+        )
+        const existing = openSnap.docs[0]
+        if (existing) {
+          const data = existing.data() as Partial<SessionDoc>
+          const participants: string[] = Array.isArray(data.participants) ? [...data.participants] : []
+          if (!participants.includes(anon.uid)) participants.push(anon.uid)
+          tx.update(existing.ref, { participants })
+          return { sessionId: existing.id, tableId: resolved.tableId }
+        }
+        const ref = db.collection('table_sessions').doc()
+        tx.set(ref, {
+          tableId: resolved.tableId,
+          status: 'open',
+          participants: [anon.uid],
+          openedAt: FieldValue.serverTimestamp(),
+          closedAt: null,
+        })
+        return { sessionId: ref.id, tableId: resolved.tableId }
+      })
+
+      const customToken = await auth.createCustomToken(anon.uid, {
+        tableId: result.tableId,
+        sessionId: result.sessionId,
+      })
+      res.status(200).json({ valid: false, customToken, ...result })
+      return
+    }
+
+    // -------------------------------------------------------
     // CLOSE: caja cierra la sesión cuando TODOS los pedidos están pagados.
     // Autorización por ID Token del personal (caja, admin, owner).
     // -------------------------------------------------------
