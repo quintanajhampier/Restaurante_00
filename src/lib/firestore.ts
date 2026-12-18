@@ -16,6 +16,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore'
 import { db as dbNullable, auth as authNullable } from './firebase'
+import { loadStoredSession } from './sessionClient'
 import type { Firestore } from 'firebase/firestore'
 import type { Auth } from 'firebase/auth'
 import type {
@@ -275,20 +276,22 @@ export function subscribeClientOrders(onData: (orders: Order[]) => void, onError
  * El pedido queda ligado a la sesión abierta de la mesa (sessionId);
  * las reglas lo exigen para pedidos de cliente.
  */
-export async function createOrder(tableId: string, items: OrderItem[], notes: string): Promise<string> {
+export async function createOrder(tableId: string, sessionId: string, items: OrderItem[], notes: string): Promise<string> {
   const uid = auth.currentUser?.uid
   if (!uid) throw new Error('No hay usuario autenticado.')
   if (items.length === 0) throw new Error('El pedido está vacío.')
 
-  const session = loadStoredSession()
-  if (!session || session.tableId !== tableId) {
+  // La sesión se valida también aquí: si el cliente manipuló la URL y
+  // quiere pedir a otra mesa, tableId y sessionId no coinciden.
+  const stored = loadStoredSession()
+  if (!stored || stored.tableId !== tableId || stored.sessionId !== sessionId) {
     throw new Error('Tu sesión de mesa no está activa. Escanea el código QR de tu mesa de nuevo.')
   }
 
   try {
     const docRef = await addDoc(collection(db, 'orders'), {
       tableId,
-      sessionId: session.sessionId,
+      sessionId,
       clientId: uid,
       items: items.map((i) => ({ productId: i.productId, name: i.name, quantity: i.quantity, note: i.note ?? '' })),
       totalAmount: 0,
@@ -350,6 +353,41 @@ export function subscribeServiceRequests(onData: (reqs: ServiceRequest[]) => voi
       console.error('[service_requests] listener error:', err)
       onError?.('No se pudieron cargar las solicitudes.')
     })
+}
+
+/**
+ * Suscripción del cliente a SUS solicitudes de atención. La consulta
+ * filtra por clientId en el servidor, lo que exigen las reglas de
+ * Firestore (un cliente no puede leer solicitudes de otros).
+ */
+export function subscribeMyServiceRequests(clientUid: string, onData: (reqs: ServiceRequest[]) => void, onError?: (msg: string) => void): Unsubscribe {
+  const q = query(collection(db, 'service_requests'), where('clientId', '==', clientUid))
+  return onSnapshot(q,
+    (snap) => {
+      const reqs = mapSnapshot(snap, serviceRequestFromDoc)
+      reqs.sort((a, b) => b.createdAt - a.createdAt)
+      onData(reqs)
+    },
+    (err) => {
+      console.error('[service_requests:client] listener error:', err)
+      onError?.('No se pudieron cargar tus solicitudes.')
+    })
+}
+
+function serviceRequestFromDoc(d: { id: string; data(): Record<string, unknown> }): ServiceRequest {
+  const data = d.data()
+  return {
+    id: d.id,
+    tableId: data.tableId ?? '',
+    tableNumber: data.tableNumber ?? '',
+    clientId: data.clientId ?? '',
+    request: data.request ?? '',
+    comment: data.comment ?? '',
+    status: data.status ?? 'pending',
+    attendedBy: data.attendedBy ?? null,
+    attendedAt: data.attendedAt?.toMillis?.() ?? null,
+    createdAt: data.createdAt?.toMillis?.() ?? 0,
+  }
 }
 
 export async function createServiceRequest(tableId: string, tableNumber: string, request: string, comment: string): Promise<void> {

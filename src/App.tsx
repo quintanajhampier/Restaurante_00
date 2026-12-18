@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { Icon } from './components/Icon'
 import { LogoutButton } from './components/LogoutButton'
+import { Logo } from './components/Logo'
+import { TableGate } from './components/TableGate'
 import { useAuth } from './lib/auth'
 import { firebaseInitError } from './lib/firebase'
 import { LoginScreen } from './components/LoginScreen'
@@ -8,17 +10,20 @@ import type { IconName, Role, PanelType, MenuItem, Category, TableInfo, Order, S
 import { ROLE_LABELS } from './types'
 import {
   subscribeProducts, subscribeAvailableProducts, subscribeCategories,
-  subscribeTables, subscribeOrders, subscribeClientOrders, subscribeServiceRequests,
+  subscribeTables, subscribeOrders, subscribeClientOrders, subscribeMyServiceRequests,
   createProduct, updateProduct, deleteProduct, createCategory, deleteCategory,
   createTable, deleteTable,
   createOrder, updateOrderStatus,
   createServiceRequest, updateServiceRequestStatus,
-  subscribePayments, verifyPayment, registerCashPayment, createPayment,
+  subscribePayments, verifyPaymentWithSession, registerCashPaymentWithSession, createPayment,
   subscribeExpenses, createExpense, deleteExpense,
   subscribeReviews, createReview, updateReview,
   subscribeEmployees, subscribeAttendance, checkIn, checkOut,
   updateEmployeeStatus, createEmployeeRecord,
 } from './lib/firestore'
+import {
+  fetchTableLink, generateTableLink, rotateTableLink, revokeTableLink, deleteTableLink,
+} from './lib/sessionClient'
 
 const adminNav = [
   ['dashboard', 'Vista general', 'grid'], ['products', 'Productos', 'bag'],
@@ -26,10 +31,6 @@ const adminNav = [
   ['reviews', 'Reseñas privadas', 'message'], ['tables', 'Mesas y QR', 'table'],
   ['expenses', 'Gastos e insumos', 'wallet'],
 ] as const
-
-function Logo({ compact = false }: { compact?: boolean }) {
-  return <div className="logo-wrap"><div className="logo-mark">S</div>{!compact && <div><strong>Salvia</strong><span>RESTAURANT OS</span></div>}</div>
-}
 
 const ORDER_STATUS_INFO: Record<Order['status'], [string, string]> = {
   pending_review: ['Pendiente de revisión', 'amber'],
@@ -514,12 +515,98 @@ function TablesView() {
   const [showForm, setShowForm] = useState(false)
   const [newNumber, setNewNumber] = useState('')
   const [newSeats, setNewSeats] = useState(4)
+  const { user } = useAuth()
+  // Enlaces por mesa: url visible, estado de carga o error puntual.
+  const [links, setLinks] = useState<Record<string, { url: string | null; loading: boolean; revoked: boolean }>>({})
+  const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [linkError, setLinkError] = useState<string | null>(null)
 
   useEffect(() => {
     const unsub = subscribeTables((items) => { setTables(items); setLoading(false) })
     const unsubO = subscribeOrders(setOrders)
     return () => { unsub(); unsubO() }
   }, [])
+
+  // Cargar el enlace guardado de cada mesa al abrir el panel (se
+  // conservan los enlaces existentes entre recargas). Si la mesa es
+  // nueva y aún no tiene credencial, se genera su enlace automáticamente.
+  useEffect(() => {
+    const idTokenPromise = user?.getIdToken()
+    if (!idTokenPromise) return
+    let cancelled = false
+    void idTokenPromise.then((token) => {
+      tables.forEach((t) => {
+        if (links[t.id]) return
+        setLinks((prev) => ({ ...prev, [t.id]: { url: null, loading: true, revoked: false } }))
+        fetchTableLink(t.id, token)
+          .then(async (res) => {
+            if (cancelled) return
+            if (res.url) {
+              setLinks((prev) => ({ ...prev, [t.id]: { url: res.url, loading: false, revoked: false } }))
+              return
+            }
+            // Mesa nueva sin enlace: generación automática.
+            try {
+              const url = await generateTableLink(t.id, token)
+              if (!cancelled) setLinks((prev) => ({ ...prev, [t.id]: { url, loading: false, revoked: false } }))
+            } catch {
+              if (!cancelled) setLinks((prev) => ({ ...prev, [t.id]: { url: null, loading: false, revoked: res.revoked } }))
+            }
+          })
+          .catch(() => {
+            if (cancelled) return
+            setLinks((prev) => ({ ...prev, [t.id]: { url: null, loading: false, revoked: false } }))
+          })
+      })
+    })
+    return () => { cancelled = true }
+  }, [tables, user]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const withToken = async (action: (token: string) => Promise<unknown>): Promise<boolean> => {
+    setLinkError(null)
+    try {
+      const idToken = await user?.getIdToken()
+      if (!idToken) { setLinkError('Inicia sesión de nuevo.'); return false }
+      await action(idToken)
+      return true
+    } catch (err) {
+      setLinkError(err instanceof Error ? err.message : 'No se pudo gestionar el enlace.')
+      return false
+    }
+  }
+
+  const handleGenerate = (tableId: string) => withToken(async (token) => {
+    const url = await generateTableLink(tableId, token)
+    setLinks((prev) => ({ ...prev, [tableId]: { url, loading: false, revoked: false } }))
+  })
+
+  const handleRotate = (tableId: string) => withToken(async (token) => {
+    const url = await rotateTableLink(tableId, token)
+    setLinks((prev) => ({ ...prev, [tableId]: { url, loading: false, revoked: false } }))
+  })
+
+  const handleRevoke = (tableId: string) => withToken(async (token) => {
+    await revokeTableLink(tableId, token)
+    setLinks((prev) => ({ ...prev, [tableId]: { url: null, loading: false, revoked: true } }))
+  })
+
+  const handleCopy = (tableId: string, url: string) => {
+    void navigator.clipboard.writeText(url)
+    setCopiedId(tableId)
+    setTimeout(() => setCopiedId(null), 2000)
+  }
+
+  const handleDelete = async (t: TableInfo) => {
+    // Una mesa con pedidos abiertos no se elimina: se perdería la cuenta.
+    const hasOpen = orders.some((o) => o.tableId === t.id && !['paid', 'cancelled'].includes(o.status))
+    if (hasOpen) {
+      setLinkError(`La mesa ${t.number} tiene pedidos sin pagar. Cobra o cancela esos pedidos antes de eliminarla.`)
+      return
+    }
+    if (!confirm(`¿Eliminar la mesa ${t.number}? Su enlace dejará de funcionar de inmediato.`)) return
+    const ok = await withToken((token) => deleteTableLink(t.id, token))
+    if (ok) await deleteTable(t.id)
+  }
 
   const statusLabels: Record<TableInfo['status'], string> = { free: 'Disponible', busy: 'Ocupada', prep: 'En preparación', ready: 'Pedido listo', due: 'Cuenta pendiente' }
   // Estado automático: la mesa está ocupada mientras tenga un pedido
@@ -529,10 +616,18 @@ function TablesView() {
 
   const handleCreate = async () => {
     if (!newNumber.trim()) return
-    await createTable(newNumber.trim(), newSeats)
-    setNewNumber('')
-    setNewSeats(4)
-    setShowForm(false)
+    try {
+      await createTable(newNumber.trim(), newSeats)
+      setShowForm(false)
+      setNewNumber('')
+      setNewSeats(4)
+      // El enlace se genera en cuanto la mesa aparece en la suscripción
+      // (el efecto de carga de enlaces llama a fetchTableLink y, al no
+      // existir credencial, TablesView muestra el botón Generar; la
+      // generación automática ocurre justo después de crear).
+    } catch (err) {
+      setLinkError(err instanceof Error ? err.message : 'No se pudo crear la mesa.')
+    }
   }
 
   return <div className="module-view">
@@ -544,17 +639,39 @@ function TablesView() {
       <button className="primary" onClick={() => setShowForm(true)}><Icon name="plus"/> Nueva mesa</button>
     </div>
     {loading ? <div className="loading-state"><div className="login-spinner"/><p>Cargando mesas…</p></div> :
-    <div className="tables-grid">{tables.map((t) => <article className="table-tile" key={t.id}>
+    <div className="tables-grid">{tables.map((t) => {
+      const link = links[t.id]
+      return <article className="table-tile" key={t.id}>
       <div className="table-tile-top"><span>MESA</span>
         <div className="row-actions">
-          <button onClick={() => { if (confirm(`¿Eliminar la mesa ${t.number}?`)) deleteTable(t.id) }}><Icon name="trash" size={14}/></button>
+          <button onClick={() => handleDelete(t)}><Icon name="trash" size={14}/></button>
         </div>
       </div>
       <strong>{t.number}</strong>
       <span className={`status-badge ${effectiveStatus(t)}`}><i/>{statusLabels[effectiveStatus(t)]}</span>
       <div className="table-meta"><span>Asientos <b>{t.seats}</b></span></div>
-      <div className="fake-qr">{Array.from({ length: 25 }).map((_, i) => <i key={i} className={(i * 7) % 4 === 0 || [0, 1, 5, 6, 18, 19, 23, 24].includes(i) ? 'dark' : ''} />)}</div>
-    </article>)}</div>}
+      <div className="table-link">
+        {link?.loading ? <span className="table-link-status">Cargando enlace…</span> :
+         link?.url ? <>
+          <input readOnly value={link.url} onFocus={(e) => e.target.select()} aria-label={`Enlace de la mesa ${t.number}`} />
+          <div className="table-link-actions">
+            <button onClick={() => handleCopy(t.id, link.url!)}>{copiedId === t.id ? 'Copiado' : 'Copiar'}</button>
+            <button onClick={() => handleRevoke(t.id)}>Revocar</button>
+            <button onClick={() => handleRotate(t.id)}>Regenerar</button>
+          </div>
+         </> : link?.revoked ? <>
+          <span className="table-link-status">Enlace revocado</span>
+          <div className="table-link-actions">
+            <button onClick={() => handleRotate(t.id)}>Regenerar</button>
+          </div>
+         </> : <>
+          <span className="table-link-status">Sin enlace generado</span>
+          <div className="table-link-actions">
+            <button onClick={() => handleGenerate(t.id)}>Generar enlace</button>
+          </div>
+         </>}
+      </div>
+    </article>}})}</div>}
     {showForm && <div className="modal-backdrop" onClick={() => setShowForm(false)}>
       <div className="product-form-modal" onClick={(e) => e.stopPropagation()}>
         <div className="form-modal-head"><h2>Nueva mesa</h2><button className="modal-close" onClick={() => setShowForm(false)}><Icon name="close" size={18}/></button></div>
@@ -1296,7 +1413,11 @@ function ClientApp({ role }: { role: Role }) {
   const [tables, setTables] = useState<TableInfo[]>([])
   const [orders, setOrders] = useState<Order[]>([])
   const [loading, setLoading] = useState(true)
-  const [selectedTable, setSelectedTable] = useState<string>('')
+  // La mesa y la sesión vienen del escaneo del QR, no de una selección
+  // manual. Sin sesión activa no se puede pedir.
+  const [session] = useState(() => loadStoredSession())
+  const selectedTable = session?.tableId ?? ''
+  const sessionId = session?.sessionId ?? ''
   const [cart, setCart] = useState<OrderItem[]>([])
   const [detail, setDetail] = useState<MenuItem | null>(null)
   const [sent, setSent] = useState(false)
@@ -1331,9 +1452,9 @@ function ClientApp({ role }: { role: Role }) {
 
   useEffect(() => {
     if (!clientUid) return
-    return subscribeServiceRequests((reqs) => {
-      setMyRequests(reqs.filter((r) => r.clientId === clientUid))
-    })
+    // Solo sus propias solicitudes: evita errores de permisos y filtra
+    // en el servidor, no en el cliente.
+    return subscribeMyServiceRequests(clientUid, (reqs) => setMyRequests(reqs))
   }, [clientUid])
 
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0)
@@ -1369,7 +1490,7 @@ function ClientApp({ role }: { role: Role }) {
     setSendingOrder(true)
     setOrderError(null)
     try {
-      await createOrder(selectedTable, cart, orderNote.trim())
+      await createOrder(selectedTable, sessionId, cart, orderNote.trim())
       setCart([])
       setOrderNote('')
       setSent(false)
@@ -1424,18 +1545,14 @@ function ClientApp({ role }: { role: Role }) {
   const categories = [...new Set(products.map((p) => p.category))].filter(Boolean)
   const selectedTableNumber = tables.find((t) => t.id === selectedTable)?.number ?? '?'
 
-  if (!selectedTable && tables.length > 0) {
+  if (!selectedTable) {
+    // No debería ocurrir en el flujo normal: la puerta QR asigna la mesa.
     return <div className="client-bg"><div className="phone-app">
       <header className="client-header"><Logo /></header>
       <div className="client-page">
         <p className="eyebrow">BIENVENIDO</p>
-        <h1>Selecciona tu mesa</h1>
-        <p className="page-intro">Escanea el QR de tu mesa o elige el número para empezar a pedir.</p>
-        <div className="table-selector">
-          {tables.map((t) => <button key={t.id} className="table-select-btn" onClick={() => setSelectedTable(t.id)}>
-            <strong>{t.number}</strong><span>{t.seats} asientos</span>
-          </button>)}
-        </div>
+        <h1>Falta tu mesa</h1>
+        <p className="page-intro">Escanea el código QR pegado en tu mesa para abrir el menú.</p>
       </div>
       <LogoutButton role={role} />
     </div></div>
@@ -1552,6 +1669,14 @@ export default function App() {
 
   if (firebaseInitError) return <ConfigErrorScreen message={firebaseInitError} />
   if (loading) return <LoadingScreen />
+
+  // Cliente vía QR: sin login por correo, sin selección de mesa.
+  if (window.location.pathname.startsWith('/mesa/')) {
+    if (!user) return <TableGate onReady={() => { /* onAuthStateChanged actualiza el usuario tras signInWithCustomToken */ }} />
+    if (user.role === 'client') return <ClientApp role={user.role} />
+    // Un miembro del personal que abre un enlace de mesa ve su panel normal.
+  }
+
   if (!user || !user.role) return <LoginScreen />
 
   const role = user.role
