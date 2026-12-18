@@ -1676,15 +1676,25 @@ function LoadingScreen() {
 
 export default function App() {
   const { user, loading } = useAuth()
+  // La puerta de mesa valida el enlace y la sesión en cada acceso a
+  // /mesa/<token>; su resultado solo cuenta para esa visita.
+  const [gateReady, setGateReady] = useState(false)
 
   if (firebaseInitError) return <ConfigErrorScreen message={firebaseInitError} />
   if (loading) return <LoadingScreen />
 
-  // Cliente vía QR: sin login por correo, sin selección de mesa.
+  // Cliente vía QR: TODO acceso a /mesa/<token> valida el enlace y la
+  // sesión en el servidor antes de entrar, aunque Firebase ya tenga un
+  // usuario autenticado (recarga o re-escaneo). Si Caja cerró la sesión,
+  // el mismo QR abre una nueva dentro de la puerta.
   if (window.location.pathname.startsWith('/mesa/')) {
-    if (!user) return <TableGate onReady={() => { /* onAuthStateChanged actualiza el usuario tras signInWithCustomToken */ }} />
-    if (user.role === 'client') return <ClientApp role={user.role} />
     // Un miembro del personal que abre un enlace de mesa ve su panel normal.
+    if (user && !user.isAnonymous && user.role !== 'client') {
+      // cae al flujo de paneles más abajo
+    } else if (!gateReady) {
+      return <TableGate onReady={() => setGateReady(true)} />
+    }
+    return <ClientApp role="client" />
   }
 
   if (!user || !user.role) return <LoginScreen />

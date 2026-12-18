@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   qrTokenFromLocation, joinTableSession, resumeTableSession,
   loadStoredSession, clearStoredSession,
@@ -11,15 +11,25 @@ import { Logo } from './Logo'
  * Puerta de entrada del cliente por enlace de mesa.
  * El cliente escanea el QR con la cámara; la URL /mesa/<token> valida el
  * token en el servidor, une (o reutiliza) la sesión abierta de la mesa y
- * entra directo al menú. Si ya había una sesión abierta, la recupera.
+ * entra directo al menú. La validación ocurre SIEMPRE, aunque Firebase
+ * ya tenga un usuario autenticado (recarga, re-escaneo o sesión previa):
+ * así una sesión cerrada por caja obliga a abrir una nueva, y un enlace
+ * revocado bloquea el acceso de inmediato. El personal con sesión de
+ * trabajador no pasa por la puerta: ve su panel normal.
  */
 export function TableGate({ onReady }: { onReady: () => void }) {
   const [status, setStatus] = useState<'joining' | 'error'>('joining')
   const [message, setMessage] = useState('')
   const { user } = useAuth()
+  const startedRef = useRef(false)
+
+  const isStaff = user !== null && !user.isAnonymous && user.role !== 'client'
 
   useEffect(() => {
-    if (user) { onReady(); return }
+    if (isStaff) { onReady(); return }
+    if (startedRef.current) return
+    startedRef.current = true
+
     const token = qrTokenFromLocation()
     if (!token) {
       setStatus('error')
@@ -30,18 +40,21 @@ export function TableGate({ onReady }: { onReady: () => void }) {
     let cancelled = false
     const run = async () => {
       try {
-        // 1. ¿Hay una sesión guardada en este celular y sigue abierta?
-        // (recarga, cierre del navegador, reinicio del celular)
+        // 1. ¿Hay una sesión guardada en este celular y sigue abierta y
+        // válida para este enlace? (recarga, cierre del navegador,
+        // reinicio del celular). El servidor verifica los participantes
+        // y devuelve autenticación fresca antes de entrar.
         const stored = loadStoredSession()
         if (stored) {
           const resumed = await resumeTableSession(token, stored.sessionId)
           if (cancelled) return
-          if (resumed.valid) { onReady(); return }
+          if (resumed) { onReady(); return }
         }
         // 2. Sin sesión guardada válida: el servidor reutiliza la sesión
         // abierta de la mesa o crea exactamente una, y autentica el celular
-        // para ella. Cubre primer escaneo y sesión cerrada por caja.
-        const joined = await joinTableSession(token)
+        // para ella. Cubre primer escaneo y sesión cerrada por caja: el
+        // mismo QR permite iniciar una nueva sesión.
+        await joinTableSession(token)
         if (!cancelled) onReady()
       } catch (err) {
         if (cancelled) return
@@ -52,9 +65,9 @@ export function TableGate({ onReady }: { onReady: () => void }) {
     }
     void run()
     return () => { cancelled = true }
-  }, [user, onReady])
+  }, [isStaff, onReady])
 
-  if (user) return null
+  if (isStaff) return null
 
   return (
     <div className="login-screen">

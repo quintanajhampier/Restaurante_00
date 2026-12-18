@@ -2,13 +2,17 @@ import type { VercelRequest, VercelResponse } from '@vercel/node'
 import { FieldValue } from 'firebase-admin/firestore'
 import { applyCors, sendError, readJsonBody, bearerOf } from '../server/apiUtils'
 import { getAdminApp, getAdminDb, getAdminAuth, requireStaffRole, hashQrToken } from '../server/firebaseAdmin'
+import type { Auth as FirebaseAuth } from 'firebase-admin/auth'
 
 /**
  * POST /api/table-session
  * Gestiona sesiones de mesa (compartidas por mesa).
  * Acciones:
  *  - join:   { qrToken }                  -> sesión anónima (nueva o compartida)
- *  - resume: { qrToken }                  -> recupera la sesión abierta al volver
+ *  - resume: { qrToken, storedSessionId } -> valida la sesión guardada y
+ *             reexpide autenticación con claims frescos; si la sesión
+ *             guardada ya no sirve (cerrada por caja, otra mesa), abre
+ *             una nueva con el mismo enlace.
  *  - close:  { sessionId } + Authorization -> caja cierra sesión (solo si todo pagado)
  *
  * El enlace siempre se valida en el servidor contra el hash guardado.
@@ -21,6 +25,23 @@ interface SessionDoc {
   tableId: string
   status: 'open' | 'closed'
   participants: string[]
+}
+
+/**
+ * Resuelve la identidad del celular para una sesión de cliente. Si trae
+ * un ID Token de una sesión de cliente válida (custom token de este
+ * flujo) se reutiliza ese usuario; cualquier otra credencial (p. ej. un
+ * miembro del personal) se ignora y se crea un usuario anónimo nuevo,
+ * para no mezclar identidades del personal con participantes de mesa.
+ */
+async function resolveClientUid(auth: FirebaseAuth, bearer: string | null): Promise<string> {
+  if (bearer) {
+    try {
+      const decoded = await auth.verifyIdToken(bearer, true)
+      if (decoded.firebase?.sign_in_provider === 'custom') return decoded.uid
+    } catch { /* token ausente o inválido: se crea usuario nuevo */ }
+  }
+  return (await auth.createUser({})).uid
 }
 
 async function resolveQrToken(db: FirebaseFirestore.Firestore, qrToken: string): Promise<{ tableId: string } | null> {
@@ -67,7 +88,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
 
       const auth = getAdminAuth()
-      const anon = await auth.createUser({})
+
+      // Reutiliza la identidad anónima ya presente en el celular si su
+      // ID Token es válido; si no, crea un usuario anónimo nuevo.
+      const participantUid = await resolveClientUid(auth, bearerOf(req))
 
       // Transacción: reutiliza la sesión abierta de la mesa o crea
       // exactamente una, aunque dos celulares escaneen a la vez.
@@ -82,7 +106,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         if (existing) {
           const data = existing.data() as Partial<SessionDoc>
           const participants: string[] = Array.isArray(data.participants) ? [...data.participants] : []
-          if (!participants.includes(anon.uid)) participants.push(anon.uid)
+          if (!participants.includes(participantUid)) participants.push(participantUid)
           tx.update(existing.ref, { participants })
           return { sessionId: existing.id, tableId: resolved.tableId, reused: true }
         }
@@ -90,7 +114,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         tx.set(ref, {
           tableId: resolved.tableId,
           status: 'open',
-          participants: [anon.uid],
+          participants: [participantUid],
           openedAt: FieldValue.serverTimestamp(),
           closedAt: null,
         })
@@ -99,7 +123,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       // Token personalizado: el celular queda autenticado como el
       // usuario anónimo recién creado, con la mesa y sesión en sus claims.
-      const customToken = await auth.createCustomToken(anon.uid, {
+      const customToken = await auth.createCustomToken(participantUid, {
         tableId: result.tableId,
         sessionId: result.sessionId,
       })
@@ -113,10 +137,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     // -------------------------------------------------------
-    // RESUME: recarga, cierre del navegador o re-escaneo. Valida la
-    // sesión guardada en el celular contra la base de datos: si sigue
-    // abierta y el celular es participante, entra directo. Si la sesión
-    // fue cerrada por caja, se abre (o reutiliza) una nueva.
+    // RESUME: recarga, cierre del navegador o re-escaneo. Valida el
+    // enlace y la sesión guardada en el celular contra la base de
+    // datos: sigue abierta, corresponde a la mesa del enlace Y este
+    // celular es participante. Siempre reexpide un custom token con
+    // claims frescos para garantizar la autenticación antes de entrar.
+    // Si la sesión guardada ya no sirve (cerrada por caja, de otra
+    // mesa o inexistente), el mismo QR abre una nueva.
     // -------------------------------------------------------
     if (action === 'resume') {
       const qrToken = typeof body.qrToken === 'string' ? body.qrToken.trim() : ''
@@ -129,57 +156,73 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return
       }
 
-      // Sesión guardada sigue abierta y este enlace corresponde a su mesa.
-      let storedValid = false
-      if (storedSessionId) {
-        const storedSnap = await db.collection('table_sessions').doc(storedSessionId).get()
-        if (storedSnap.exists) {
-          const data = storedSnap.data() as Partial<SessionDoc> | undefined
-          storedValid = data?.status === 'open' && data?.tableId === resolved.tableId
-        }
-      }
-
-      if (storedValid) {
-        const session = { sessionId: storedSessionId, tableId: resolved.tableId }
-        res.status(200).json({ valid: true, ...session })
-        return
-      }
-
-      // La sesión guardada ya no sirve (cerrada, de otra mesa o inexistente):
-      // une al celular a la sesión abierta de la mesa o crea una nueva.
       const auth = getAdminAuth()
-      const anon = await auth.createUser({})
-      const result = await db.runTransaction(async (tx) => {
-        const openSnap = await tx.get(
-          db.collection('table_sessions')
-            .where('tableId', '==', resolved.tableId)
-            .where('status', '==', 'open')
-            .limit(1),
-        )
-        const existing = openSnap.docs[0]
-        if (existing) {
-          const data = existing.data() as Partial<SessionDoc>
-          const participants: string[] = Array.isArray(data.participants) ? [...data.participants] : []
-          if (!participants.includes(anon.uid)) participants.push(anon.uid)
-          tx.update(existing.ref, { participants })
-          return { sessionId: existing.id, tableId: resolved.tableId }
-        }
-        const ref = db.collection('table_sessions').doc()
-        tx.set(ref, {
-          tableId: resolved.tableId,
-          status: 'open',
-          participants: [anon.uid],
-          openedAt: FieldValue.serverTimestamp(),
-          closedAt: null,
-        })
-        return { sessionId: ref.id, tableId: resolved.tableId }
-      })
+      // Autenticación del celular: si ya trae una sesión de cliente
+      // válida se reutiliza ese usuario; si no, se crea uno anónimo.
+      // Sin usuario autenticado no se puede entrar (las reglas lo exigen).
+      const participantUid = await resolveClientUid(auth, bearerOf(req))
 
-      const customToken = await auth.createCustomToken(anon.uid, {
-        tableId: result.tableId,
-        sessionId: result.sessionId,
+      // 1. La sesión guardada sirve si sigue abierta, corresponde a la
+      // mesa del enlace y este celular es participante (o se le agrega).
+      let sessionId: string | null = null
+      if (storedSessionId) {
+        try {
+          sessionId = await db.runTransaction(async (tx) => {
+            const ref = db.collection('table_sessions').doc(storedSessionId)
+            const snap = await tx.get(ref)
+            if (!snap.exists) return null
+            const data = snap.data() as Partial<SessionDoc>
+            if (data.status !== 'open' || data.tableId !== resolved.tableId) return null
+            const participants: string[] = Array.isArray(data.participants) ? [...data.participants] : []
+            if (!participants.includes(participantUid)) {
+              participants.push(participantUid)
+              tx.update(ref, { participants })
+            }
+            return storedSessionId
+          })
+        } catch {
+          sessionId = null
+        }
+      }
+
+      // 2. Sin sesión guardada válida (cerrada por caja, de otra mesa o
+      // inexistente): reutiliza la sesión abierta de la mesa o crea una
+      // nueva; el mismo QR siempre permite volver a pedir.
+      if (!sessionId) {
+        sessionId = await db.runTransaction(async (tx) => {
+          const openSnap = await tx.get(
+            db.collection('table_sessions')
+              .where('tableId', '==', resolved.tableId)
+              .where('status', '==', 'open')
+              .limit(1),
+          )
+          const existing = openSnap.docs[0]
+          if (existing) {
+            const data = existing.data() as Partial<SessionDoc>
+            const participants: string[] = Array.isArray(data.participants) ? [...data.participants] : []
+            if (!participants.includes(participantUid)) participants.push(participantUid)
+            tx.update(existing.ref, { participants })
+            return existing.id
+          }
+          const ref = db.collection('table_sessions').doc()
+          tx.set(ref, {
+            tableId: resolved.tableId,
+            status: 'open',
+            participants: [participantUid],
+            openedAt: FieldValue.serverTimestamp(),
+            closedAt: null,
+          })
+          return ref.id
+        })
+      }
+
+      // Custom token con claims frescos de mesa y sesión: el celular
+      // entra garantizado como participante autenticado.
+      const customToken = await auth.createCustomToken(participantUid, {
+        tableId: resolved.tableId,
+        sessionId,
       })
-      res.status(200).json({ valid: false, customToken, ...result })
+      res.status(200).json({ valid: true, customToken, sessionId, tableId: resolved.tableId })
       return
     }
 

@@ -77,7 +77,8 @@ export interface JoinResult {
 }
 
 export interface ResumeResult {
-  valid: boolean
+  sessionId: string
+  tableId: string
 }
 
 /**
@@ -97,13 +98,24 @@ export async function joinTableSession(qrToken: string): Promise<JoinResult> {
 
 /**
  * Valida contra el servidor la sesión guardada en este celular:
- * sigue abierta y pertenece a la mesa del enlace escaneado.
+ * sigue abierta, pertenece a la mesa del enlace escaneado y este
+ * celular es participante (o queda agregado). El servidor siempre
+ * devuelve un custom token con claims frescos: se firma para
+ * garantizar la autenticación antes de entrar. Si la sesión guardada
+ * dejó de servir (cerrada por caja, otra mesa), el servidor une a la
+ * sesión abierta de la mesa o crea una nueva con el mismo enlace.
  * Sirve para recargar, reabrir el navegador o re-escanear el enlace.
  */
 export async function resumeTableSession(qrToken: string, storedSessionId: string): Promise<ResumeResult> {
-  const data = await apiPost<{ valid: boolean }>('/api/table-session',
-    { action: 'resume', qrToken, storedSessionId })
-  return { valid: data.valid === true }
+  // El ID Token actual (si existe) permite al servidor reutilizar la
+  // misma identidad del celular en vez de crear usuarios nuevos.
+  const idToken = await auth.currentUser?.getIdToken()
+  const data = await apiPost<{ customToken: string; sessionId: string; tableId: string }>('/api/table-session',
+    { action: 'resume', qrToken, storedSessionId }, idToken)
+  await signInWithCustomToken(auth, data.customToken)
+  const session = { sessionId: data.sessionId, tableId: data.tableId }
+  storeSession(session)
+  return session
 }
 
 /**
