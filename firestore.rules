@@ -3,11 +3,19 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // El personal es quien TIENE registro en /employees (con sesión de
-    // correo). El cliente es cualquier usuario autenticado SIN registro
-    // de empleado: cubre al anónimo (sin correo) y al que entra con
-    // correo (cliente frecuente o registrado).
 
+    // ============================================================
+    // FUNCIONES DE VALIDACIÓN
+    // ============================================================
+
+    function isStaff() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/employees/$(request.auth.uid));
+    }
+    function isClient() {
+      return request.auth != null
+        && !exists(/databases/$(database)/documents/employees/$(request.auth.uid));
+    }
     function getRole() {
       return get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.role;
     }
@@ -40,7 +48,7 @@ service cloud.firestore {
 
     match /employees/{uid} {
       allow read: if (isAdminLevel() && isActiveStaff())
-                   || (isStaff() && request.auth.uid == uid);
+                   || (request.auth != null && request.auth.uid == uid);
 
       allow create: if hasRole('owner')
         && request.resource.data.keys().hasOnly(['fullName', 'email', 'role', 'status', 'createdAt'])
@@ -184,7 +192,7 @@ service cloud.firestore {
             && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.clientId == request.auth.uid
             && request.resource.data.amount is number
             && request.resource.data.amount > 0
-            && request.resource.data.method in ['cash', 'yape', 'other']
+            && request.resource.data.method in ['cash', 'yape']
             && request.resource.data.status in ['pending', 'pending_verification']
             && request.resource.data.verifiedBy == null
             && request.resource.data.verifiedAt == null
@@ -346,8 +354,22 @@ service cloud.firestore {
     // DENEGACIÓN POR DEFECTO
     // ============================================================
 
-    match /{document=**} {
-      allow read, write: if false;
+    // ============================================================
+    // CLIENTES FRECUENTES — /clients/{uid}, /customers/{uid}, /users/{uid}
+    // ============================================================
+    match /clients/{uid} {
+      allow read, create, update: if isClient() && request.auth.uid == uid;
+      allow read: if isActiveStaff();
+    }
+
+    match /customers/{uid} {
+      allow read, create, update: if isClient() && request.auth.uid == uid;
+      allow read: if isActiveStaff();
+    }
+
+    match /users/{uid} {
+      allow read, create, update: if isClient() && request.auth.uid == uid;
+      allow read: if isActiveStaff();
     }
   }
 }
