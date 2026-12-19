@@ -3,7 +3,6 @@ import { Icon } from './components/Icon'
 import { LogoutButton } from './components/LogoutButton'
 import { Logo, ErrorBanner, ORDER_STATUS_INFO } from './components/SharedUI'
 import { useAuth } from './lib/auth'
-import { LoginScreen } from './components/LoginScreen'
 import { firebaseInitError } from './lib/firebase'
 import type { Role, MenuItem, Category, TableInfo, Order, ServiceRequest, OrderItem, ReviewKind } from './types'
 import {
@@ -243,14 +242,36 @@ function ClientAuthScreen({ mode }: { mode: 'login' | 'register' }) {
 
 // Ruta independiente del cliente: /mesa, /menu, /mesa/entrar,
 // /mesa/registro y /mesa/rapido. Mantiene la sincronización en
-// tiempo real con la carta, las mesas y los pedidos.
+// tiempo real con la carta, las mesas y los pedidos. Si ya hay una
+// sesión de cliente activa, entra directo a su menú.
 export function ClientRoutes() {
+  const { user, loading } = useAuth()
   const path = window.location.pathname
-  if (['/mesa', '/menu'].includes(path)) return <ClientGate />
+
+  if (firebaseInitError) return <ClientGate />
+  if (loading) return <ClientLoadingScreen />
+
+  const isClientSession = user?.role === 'client'
+  if (isClientSession && user) return <ClientApp role="client" />
+
   if (path === '/mesa/entrar') return <ClientAuthScreen mode="login" />
   if (path === '/mesa/registro') return <ClientAuthScreen mode="register" />
   if (path === '/mesa/rapido') return <QuickClient />
   return <ClientGate />
+}
+
+function ClientLoadingScreen() {
+  return (
+    <div className="login-screen">
+      <div className="login-card">
+        <div className="login-brand">
+          <div className="logo-mark">S</div>
+          <div><strong>Salvia</strong><span>RESTAURANT OS</span></div>
+        </div>
+        <div className="login-loading"><div className="login-spinner" /><p>Conectando al menú…</p></div>
+      </div>
+    </div>
+  )
 }
 
 function QuickClient() {
@@ -299,6 +320,7 @@ function QuickClient() {
           <div><strong>Salvia</strong><span>RESTAURANT OS</span></div>
         </div>
         <div className="login-loading"><div className="login-spinner" /><p>Conectando al menú QR…</p></div>
+      <a className="login-reset-link" href="/mesa">Volver</a>
       </div>
     </div>
   )

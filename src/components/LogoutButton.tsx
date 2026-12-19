@@ -4,7 +4,8 @@ import { Icon } from './Icon'
 import { ROLE_LABELS, PANEL_LABELS, PANEL_ICONS } from '../types'
 import type { Role, PanelType } from '../types'
 
-const OWNER_PANELS: PanelType[] = ['admin', 'kitchen', 'cashier', 'waiter', 'client']
+// El menú del cliente ya no es un panel conmutable: vive en /mesa.
+const OWNER_PANELS: PanelType[] = ['admin', 'kitchen', 'cashier', 'waiter']
 
 export function LogoutButton({ role }: { role: Role }) {
   const { logout, user, setActivePanel } = useAuth()
@@ -49,6 +50,10 @@ export function LogoutButton({ role }: { role: Role }) {
               <span>{PANEL_LABELS[panel]}</span>
             </button>
           ))}
+          <a href="/mesa" target="_blank" rel="noreferrer" style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '8px 10px', borderRadius: 9, border: '1px solid #dbdad1', background: '#fff', fontSize: 10, fontWeight: 700, color: '#2a2d28', textDecoration: 'none' }}>
+            <Icon name="phone" size={16} />
+            <span>Menú clientes</span>
+          </a>
           <button onClick={() => setShowSwitcher(false)}>
             <Icon name="close" size={16} />
           </button>

@@ -5,7 +5,7 @@ import { Logo, ErrorBanner, ORDER_STATUS_INFO } from './components/SharedUI'
 import { useAuth } from './lib/auth'
 import { firebaseInitError } from './lib/firebase'
 import { LoginScreen } from './components/LoginScreen'
-import type { IconName, Role, PanelType, MenuItem, Category, TableInfo, Order, ServiceRequest, Payment, Expense, Review, AttendanceRecord, Employee, ExpenseCategory, ReviewKind, ReviewStatus } from './types'
+import type { IconName, Role, MenuItem, Category, TableInfo, Order, ServiceRequest, Payment, Expense, Review, AttendanceRecord, Employee, ExpenseCategory, ReviewKind, ReviewStatus } from './types'
 import { ROLE_LABELS } from './types'
 import {
   subscribeProducts, subscribeCategories,
@@ -26,18 +26,7 @@ const adminNav = [
   ['expenses', 'Gastos e insumos', 'wallet'],
 ] as const
 
-const ORDER_STATUS_INFO: Record<Order['status'], [string, string]> = {
-  pending_review: ['Pendiente de revisión', 'amber'],
-  accepted: ['Pedido aceptado', 'blue'],
-  preparing: ['En preparación', 'amber'],
-  ready: ['Listo para entregar', 'green'],
-  delivered: ['Entregado', 'green'],
-  pending_payment: ['Pendiente de pago', 'purple'],
-  paid: ['Pagado', 'green'],
-  cancelled: ['Cancelado', 'red'],
-}
-void ORDER_STATUS_INFO
-void PanelType
+
 
 // Rango de fechas local (inicio del día en la zona horaria del restaurante)
 function startOfToday(): number { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime() }
