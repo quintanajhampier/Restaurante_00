@@ -22,6 +22,7 @@ import type {
   MenuItem, Category, TableInfo, Order, ServiceRequest, OrderItem, Payment,
   Expense, Review, AttendanceRecord, Employee, ExpenseCategory, ReviewKind, ReviewStatus,
 } from '../types'
+import { newTableToken } from '../types'
 
 // La app solo monta las vistas de datos cuando firebaseInitError es null,
 // por lo que estas instancias existen en todos los flujos que llegan aquí.
@@ -202,6 +203,7 @@ export function subscribeTables(onData: (tables: TableInfo[]) => void, onError?:
           number: data.number ?? d.id,
           status: data.status ?? 'free',
           seats: data.seats ?? 4,
+          token: data.token ?? '',
           createdAt: data.createdAt?.toMillis?.() ?? 0,
         }
       })
@@ -218,9 +220,21 @@ export async function createTable(number: string, seats: number): Promise<void> 
   await addDoc(collection(db, 'tables'), {
     number,
     seats,
+    token: newTableToken(),
     status: 'free',
     createdAt: serverTimestamp(),
   })
+}
+
+/**
+ * Garantiza que cada mesa tenga token propio (mesas viejas no lo
+ * tienen). Devuelve el token actual o el recién generado.
+ */
+export async function ensureTableToken(id: string, current: string): Promise<string> {
+  if (current) return current
+  const token = newTableToken()
+  await updateDoc(doc(db, 'tables', id), { token })
+  return token
 }
 
 export async function updateTableStatus(id: string, status: TableInfo['status']): Promise<void> {

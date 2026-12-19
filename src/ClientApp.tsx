@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useRef } from 'react'
 import { Icon } from './components/Icon'
 import { LogoutButton } from './components/LogoutButton'
 import { Logo, ErrorBanner, ORDER_STATUS_INFO } from './components/SharedUI'
@@ -7,8 +7,12 @@ import { firebaseInitError } from './lib/firebase'
 import type { Role, MenuItem, Category, TableInfo, Order, ServiceRequest, OrderItem, ReviewKind } from './types'
 import {
   subscribeAvailableProducts, subscribeTables, subscribeClientOrders, subscribeServiceRequests,
-  createOrder, createServiceRequest, createReview,
+  createOrder, createServiceRequest, createReview, ensureTableToken,
 } from './lib/firestore'
+import {
+  loadTableSession, saveTableSession, clearTableSession, readQrToken,
+  loadCartDraft, saveCartDraft,
+} from './lib/tableSession'
 
 // Cronómetro en vivo: corre desde que se tomó el pedido y se detiene
 // cuando el mozo confirma la entrega (deliveredAt). Se redibuja cada segundo.
@@ -333,7 +337,8 @@ export function ClientApp({ role }: { role: Role }) {
   const [orders, setOrders] = useState<Order[]>([])
   const [loading, setLoading] = useState(true)
   const [selectedTable, setSelectedTable] = useState<string>('')
-  const [cart, setCart] = useState<OrderItem[]>([])
+  const [cart, setCart] = useState<OrderItem[]>(() => loadCartDraft())
+  const sessionRestored = useRef(false)
   const [detail, setDetail] = useState<MenuItem | null>(null)
   const [sent, setSent] = useState(false)
   const [attention, setAttention] = useState(false)
@@ -371,6 +376,58 @@ export function ClientApp({ role }: { role: Role }) {
       setMyRequests(reqs.filter((r) => r.clientId === clientUid))
     })
   }, [clientUid])
+
+  // Guardar el borrador del carrito en cada cambio para no perderlo
+  // si se cierra la app o se cae internet antes de enviar.
+  useEffect(() => {
+    saveCartDraft(cart)
+  }, [cart])
+
+  // Un pedido activo de esta mesa se pagó: Caja cerró la cuenta, así
+  // que limpiamos la sesión guardada y el borrador para el siguiente
+  // comensal.
+  useEffect(() => {
+    if (!selectedTable) return
+    const paidOrCancelled = orders.some(
+      (o) => o.tableId === selectedTable && ['paid', 'cancelled'].includes(o.status),
+    )
+    const stillActive = orders.some(
+      (o) => o.tableId === selectedTable && !['paid', 'cancelled'].includes(o.status),
+    )
+    if (paidOrCancelled && !stillActive) {
+      clearTableSession()
+      setCart([])
+      setSelectedTable('')
+    }
+  }, [orders, selectedTable])
+
+  // Restaurar la mesa: primero el enlace QR (?mesa=<token>), luego la
+  // sesión guardada en este navegador.
+  useEffect(() => {
+    if (sessionRestored.current || tables.length === 0) return
+    sessionRestored.current = true
+
+    const qrToken = readQrToken()
+    if (qrToken) {
+      const match = tables.find((t) => t.token === qrToken)
+      if (match) {
+        setSelectedTable(match.id)
+        saveTableSession(match.id, match.number)
+        return
+      }
+      // Token desconocido: seguimos el flujo normal en lugar de bloquear.
+    }
+
+    const saved = loadTableSession()
+    if (saved && tables.some((t) => t.id === saved.tableId)) {
+      setSelectedTable(saved.tableId)
+    }
+  }, [tables])
+
+  const selectTable = (table: TableInfo) => {
+    setSelectedTable(table.id)
+    saveTableSession(table.id, table.number)
+  }
 
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0)
   const cartTotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0)
@@ -468,7 +525,7 @@ export function ClientApp({ role }: { role: Role }) {
         <h1>Selecciona tu mesa</h1>
         <p className="page-intro">Escanea el QR de tu mesa o elige el número para empezar a pedir.</p>
         <div className="table-selector">
-          {tables.map((t) => <button key={t.id} className="table-select-btn" onClick={() => setSelectedTable(t.id)}>
+          {tables.map((t) => <button key={t.id} className="table-select-btn" onClick={() => selectTable(t)}>
             <strong>{t.number}</strong><span>{t.seats} asientos</span>
           </button>)}
         </div>

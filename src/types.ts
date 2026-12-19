@@ -145,7 +145,15 @@ export interface TableInfo {
   number: string
   status: 'free' | 'busy' | 'prep' | 'ready' | 'due'
   seats: number
+  token: string
   createdAt: number
+}
+
+// Token de mesa: capability del enlace QR (/mesa?mesa=<token>).
+// Quien lo escanea entra directo a pedir en esa mesa.
+export function newTableToken(): string {
+  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID()
+  return Math.random().toString(36).slice(2) + Date.now().toString(36)
 }
 
 export type ExpenseCategory = 'ingredientes' | 'bebidas' | 'insumos' | 'servicios' | 'otros'
