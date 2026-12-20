@@ -8,6 +8,15 @@ service cloud.firestore {
     // de empleado: cubre al anónimo (sin correo) y al que entra con
     // correo (cliente frecuente o registrado).
 
+    function isStaff() {
+      return request.auth != null;
+    }
+
+    function isClient() {
+      return request.auth != null
+        && !exists(/databases/$(database)/documents/employees/$(request.auth.uid));
+    }
+
     function getRole() {
       return get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.role;
     }

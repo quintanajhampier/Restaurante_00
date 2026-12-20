@@ -6,7 +6,7 @@ import { useAuth } from './lib/auth'
 import { firebaseInitError } from './lib/firebase'
 import type { Role, MenuItem, Category, TableInfo, Order, ServiceRequest, OrderItem, ReviewKind } from './types'
 import {
-  subscribeClientOrders, subscribeServiceRequests,
+  subscribeClientOrders, subscribeClientServiceRequests, subscribeAvailableProducts,
   createOrder, createServiceRequest, createReview,
 } from './lib/firestore'
 import { useFeed } from './lib/liveStore'
@@ -212,7 +212,11 @@ export function ClientApp({ role }: { role: Role }) {
   const [tab, setTab] = useState<'menu' | 'orders' | 'review'>('menu')
   // Carta y mesas vienen de la fuente única en vivo (un onSnapshot por
   // colección): maneja error y vacío sin dejar el menú en "Cargando…".
-  const productsFeed = useFeed('products')
+  const [productsFeed, setProductsFeed] = useState<{ data: MenuItem[]; error: string | null; loading: boolean }>({ data: [], error: null, loading: true })
+  useEffect(() => subscribeAvailableProducts(
+    (data) => setProductsFeed({ data, error: null, loading: false }),
+    (error) => setProductsFeed((prev) => ({ ...prev, error, loading: false })),
+  ), [])
   const tablesFeed = useFeed('tables')
   const products = productsFeed.data
   const tables = tablesFeed.data
@@ -252,8 +256,8 @@ export function ClientApp({ role }: { role: Role }) {
 
   useEffect(() => {
     if (!clientUid) return
-    return subscribeServiceRequests((reqs) => {
-      setMyRequests(reqs.filter((r) => r.clientId === clientUid))
+    return subscribeClientServiceRequests((reqs) => {
+      setMyRequests(reqs)
     })
   }, [clientUid])
 
