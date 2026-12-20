@@ -8,7 +8,7 @@ import { LoginScreen } from './components/LoginScreen'
 import { useFeed } from './lib/liveStore'
 import { formatTableNumber } from './ClientApp'
 import { Toast, useToast } from './components/Toast'
-import type { IconName, Role, MenuItem, Category, TableInfo, Order, ServiceRequest, Payment, Expense, Review, AttendanceRecord, Employee, ExpenseCategory, ReviewKind, ReviewStatus } from './types'
+import type { IconName, Role, MenuItem, Category, TableInfo, Order, ServiceRequest, Payment, Expense, Review, AttendanceRecord, Employee, ExpenseCategory, ReviewKind, ReviewStatus, TableCart } from './types'
 import { ROLE_LABELS } from './types'
 import {
   subscribeProducts, subscribeCategories,
@@ -20,6 +20,7 @@ import {
   subscribeExpenses, createExpense, deleteExpense,
   subscribeReviews, updateReview,
   subscribeEmployees, subscribeAttendance, updateEmployeeStatus, createEmployeeRecord,
+  subscribeTableCarts, clearTableCart,
 } from './lib/firestore'
 
 const adminNav = [
@@ -944,11 +945,16 @@ function KitchenApp({ role }: { role: Role }) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  // Carritos sin enviar guardados por mesa (mesas/mesa_{numero}):
+  // cocina puede finalizar y limpiar la mesa directamente.
+  const [carts, setCarts] = useState<TableCart[]>([])
+  const [clearing, setClearing] = useState<string | null>(null)
 
   useEffect(() => {
     const unsubO = subscribeOrders((items) => { setOrders(items); setLoading(false) }, setError)
     const unsubT = subscribeTables(setTables, setError)
-    return () => { unsubO(); unsubT() }
+    const unsubC = subscribeTableCarts(setCarts, setError)
+    return () => { unsubO(); unsubT(); unsubC() }
   }, [])
 
   const newOrders = orders.filter((o) => ['pending_review', 'accepted'].includes(o.status))
@@ -961,6 +967,18 @@ function KitchenApp({ role }: { role: Role }) {
       await updateOrderStatus(id, status)
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Error al actualizar el pedido.')
+    }
+  }
+
+  const handleClearTable = async (tableNumber: string) => {
+    setClearing(tableNumber)
+    setActionError(null)
+    try {
+      await clearTableCart(tableNumber)
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Error al limpiar la mesa.')
+    } finally {
+      setClearing(null)
     }
   }
 
@@ -992,7 +1010,25 @@ function KitchenApp({ role }: { role: Role }) {
           </article>
           })}
         </div>
-      </section>)}</div>}
+      </section>)}
+      </div>}
+      <section className="cash-section" style={{ marginTop: 15 }}>
+        <div className="section-title"><div><p className="eyebrow">CARRITOS SIN ENVIAR</p><h1>Clientes con pedido a medio elegir</h1></div><span className="live"><i /> {carts.filter((c) => c.items.length > 0).length} mesas</span></div>
+        {carts.filter((c) => c.items.length > 0).length === 0 ? <div className="empty-state"><p>No hay carritos guardados por mesa.</p></div> :
+        carts.filter((c) => c.items.length > 0).map((c) => <article className="cash-card" key={c.id}>
+          <div className="cash-card-num">{c.tableNumber}</div>
+          <div className="cash-card-info">
+            <strong>Mesa {c.tableNumber} · carrito sin enviar</strong>
+            <small>{c.items.reduce((s, i) => s + i.quantity, 0)} productos sin confirmar</small>
+            <ul className="cash-order-items">{c.items.map((item, i) => <li key={i}><b>{item.quantity}×</b> {item.name}</li>)}</ul>
+          </div>
+          <div className="cash-card-right">
+            <button className="cash-table-pay" disabled={clearing === c.tableNumber} onClick={() => handleClearTable(c.tableNumber)}>
+              {clearing === c.tableNumber ? 'Limpiando…' : 'Finalizar y limpiar mesa'}
+            </button>
+          </div>
+        </article>)}
+      </section>
     </main><LogoutButton role={role} />
   </div>
 }

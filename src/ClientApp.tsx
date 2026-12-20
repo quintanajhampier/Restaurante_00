@@ -8,12 +8,12 @@ import type { Role, MenuItem, Category, TableInfo, Order, ServiceRequest, OrderI
 import {
   subscribeClientOrders, subscribeClientServiceRequests, subscribeAvailableProducts,
   createOrder, createServiceRequest, createReview,
+  subscribeTableCart, saveTableCart, clearTableCart,
 } from './lib/firestore'
 import { useFeed } from './lib/liveStore'
 import { Toast, useToast } from './components/Toast'
 import {
   loadTableSession, saveTableSession, clearTableSession, readQrToken,
-  loadCartDraft, saveCartDraft,
 } from './lib/tableSession'
 // Cronómetro en vivo: corre desde que se tomó el pedido y se detiene
 // cuando el mozo confirma la entrega (deliveredAt). Se redibuja cada segundo.
@@ -28,7 +28,7 @@ function OrderTimer({ order }: { order: Order }) {
   const end = order.deliveredAt ?? now
   const elapsed = Math.max(0, end - (order.createdAt || end))
   const mins = Math.floor(elapsed / 60000)
-  const secs = Math.floor((elapsed % 1000 % 60000) / 1000)
+  const secs = Math.floor((elapsed % 60000) / 1000)
   return <span className={`order-timer ${stopped ? 'done' : ''}`}>
     <Icon name="clock" size={12} />
     {stopped ? `Entregado en ${mins} min ${secs} s` : `Esperando: ${mins}:${String(secs).padStart(2, '0')}`}
@@ -222,7 +222,7 @@ export function ClientApp({ role }: { role: Role }) {
   const tables = tablesFeed.data
   const [orders, setOrders] = useState<Order[]>([])
   const [selectedTable, setSelectedTable] = useState<string>('')
-  const [cart, setCart] = useState<OrderItem[]>(() => loadCartDraft())
+  const [cart, setCart] = useState<OrderItem[]>([])
   const sessionRestored = useRef(false)
   const [detail, setDetail] = useState<MenuItem | null>(null)
   const [sent, setSent] = useState(false)
@@ -261,15 +261,47 @@ export function ClientApp({ role }: { role: Role }) {
     })
   }, [clientUid])
 
-  // Guardar el borrador del carrito en cada cambio para no perderlo
-  // si se cierra la app o se cae internet antes de enviar.
+  // Carrito sincronizado con Firestore por mesa (mesas/mesa_{numero}):
+  // cada agregar/quitar se guarda en la nube y al escanear el QR se
+  // recupera con onSnapshot, así el comensal no pierde su pedido
+  // aunque se salga, cambie de pestaña o se apague el celular.
+  const selectedTableNumber = tables.find((t) => t.id === selectedTable)?.number ?? ''
+  const tableNumberReady = selectedTable !== '' && tables.length > 0
+  // No guardamos nada hasta que llegue la primera recuperación: evita
+  // que el carrito vacío inicial borre lo que el comensal ya tenía.
+  const cartLoaded = useRef(false)
+  const lastSyncedCart = useRef('')
+
   useEffect(() => {
-    saveCartDraft(cart)
-  }, [cart])
+    if (!tableNumberReady || !selectedTableNumber) return
+    // Recuperación: al abrir la mesa, Firestore manda lo guardado.
+    return subscribeTableCart(
+      selectedTableNumber,
+      (items) => {
+        cartLoaded.current = true
+        lastSyncedCart.current = JSON.stringify(items)
+        setCart(items)
+      },
+      (err) => showToast(err),
+    )
+  }, [selectedTableNumber, tableNumberReady, showToast])
+
+  // Guardar en Firestore cada cambio local del carrito (mientras la
+  // mesa está activa). Se omite si el cambio vino de la propia nube.
+  useEffect(() => {
+    if (!tableNumberReady || !selectedTableNumber) return
+    if (!cartLoaded.current) return
+    const serialized = JSON.stringify(cart)
+    if (serialized === lastSyncedCart.current) return
+    lastSyncedCart.current = serialized
+    void saveTableCart(selectedTableNumber, cart).catch((err) => {
+      console.error('[mesas:cart] save failed:', err)
+    })
+  }, [cart, selectedTableNumber, tableNumberReady])
 
   // Un pedido activo de esta mesa se pagó: Caja cerró la cuenta, así
-  // que limpiamos la sesión guardada y el borrador para el siguiente
-  // comensal.
+  // que limpiamos la sesión guardada, el carrito en la nube (mesas/
+  // mesa_{numero}) y el local para el siguiente comensal.
   useEffect(() => {
     if (!selectedTable) return
     const paidOrCancelled = orders.some(
@@ -280,10 +312,11 @@ export function ClientApp({ role }: { role: Role }) {
     )
     if (paidOrCancelled && !stillActive) {
       clearTableSession()
+      if (selectedTableNumber) void clearTableCart(selectedTableNumber).catch(() => {})
       setCart([])
       setSelectedTable('')
     }
-  }, [orders, selectedTable])
+  }, [orders, selectedTable, selectedTableNumber])
 
   // Restaurar la mesa: primero el enlace QR (?mesa=<token>), luego la
   // sesión guardada en este navegador. La sesión en localStorage NO se
@@ -347,9 +380,11 @@ export function ClientApp({ role }: { role: Role }) {
     try {
       await createOrder(selectedTable, cart, orderNote.trim())
       // Primer pedido confirmado: recién aquí persistimos la sesión de
-      // la mesa en este navegador.
+      // la mesa en este navegador. El carrito enviado se limpia de la
+      // nube (mesas/mesa_{numero}) para no duplicarlo al re-escanear.
       const table = tables.find((t) => t.id === selectedTable)
       if (table) saveTableSession(table.id, table.number)
+      await clearTableCart(table?.number ?? selectedTableNumber).catch(() => {})
       setCart([])
       setOrderNote('')
       setSent(false)
@@ -403,7 +438,6 @@ export function ClientApp({ role }: { role: Role }) {
   })
 
   const categories = [...new Set(products.map((p) => p.category))].filter(Boolean)
-  const selectedTableNumber = tables.find((t) => t.id === selectedTable)?.number ?? '?'
   const menuError = productsFeed.error
   const menuLoading = productsFeed.loading
 

@@ -10,8 +10,6 @@ export interface TableSession {
   savedAt: number
 }
 
-import type { OrderItem } from '../types'
-
 const KEY = 'casa-misti-table-session'
 
 export function loadTableSession(): TableSession | null {
@@ -53,33 +51,5 @@ export function readQrToken(): string {
     return new URLSearchParams(window.location.search).get('mesa') ?? ''
   } catch {
     return ''
-  }
-}
-
-// Borrador del carrito: si el navegador se cierra o se cae internet
-// antes de enviar, el cliente no pierde lo que ya había elegido.
-
-const CART_KEY = 'casa-misti-cart-draft'
-
-export function loadCartDraft(): OrderItem[] {
-  try {
-    const raw = localStorage.getItem(CART_KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter(
-      (i): i is OrderItem =>
-        !!i && typeof i === 'object' && typeof (i as OrderItem).productId === 'string' && typeof (i as OrderItem).quantity === 'number',
-    )
-  } catch {
-    return []
-  }
-}
-
-export function saveCartDraft(items: OrderItem[]): void {
-  try {
-    localStorage.setItem(CART_KEY, JSON.stringify(items))
-  } catch {
-    // ignorar
   }
 }

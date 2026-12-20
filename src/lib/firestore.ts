@@ -21,6 +21,7 @@ import type { Auth } from 'firebase/auth'
 import type {
   MenuItem, Category, TableInfo, Order, ServiceRequest, OrderItem, Payment,
   Expense, Review, AttendanceRecord, Employee, ExpenseCategory, ReviewKind, ReviewStatus,
+  TableCart,
 } from '../types'
 import { newTableToken } from '../types'
 
@@ -772,6 +773,74 @@ export function subscribeAttendance(onData: (records: AttendanceRecord[]) => voi
     (err) => {
       console.error('[attendance] listener error:', err)
       onError?.('No se pudo cargar la asistencia.')
+    })
+}
+
+// ------------------------------------------------------------------
+// CARRITO POR MESA — /mesas/mesa_{numero}
+// ------------------------------------------------------------------
+// El carrito sin enviar del comensal vive en Firestore, no solo en
+// su navegador: si se sale y vuelve a escanear el QR de la mesa,
+// recupera automáticamente lo que había elegido.
+
+function mesaDocId(tableNumber: string): string {
+  return `mesa_${tableNumber.trim()}`
+}
+
+function itemsFromData(raw: unknown): OrderItem[] {
+  if (!Array.isArray(raw)) return []
+  return raw.filter((i): i is OrderItem =>
+    !!i && typeof i === 'object'
+    && typeof (i as OrderItem).productId === 'string'
+    && typeof (i as OrderItem).name === 'string'
+    && typeof (i as OrderItem).quantity === 'number',
+  )
+}
+
+export function subscribeTableCart(tableNumber: string, onData: (items: OrderItem[]) => void, onError?: (msg: string) => void): Unsubscribe {
+  return onSnapshot(doc(db, 'mesas', mesaDocId(tableNumber)),
+    (snap) => {
+      if (!snap.exists()) {
+        onData([])
+        return
+      }
+      onData(itemsFromData(snap.data().items))
+    },
+    (err) => {
+      console.error('[mesas:cart] listener error:', err)
+      onError?.('No se pudo recuperar el carrito guardado de la mesa.')
+    })
+}
+
+export async function saveTableCart(tableNumber: string, items: OrderItem[]): Promise<void> {
+  await setDoc(doc(db, 'mesas', mesaDocId(tableNumber)), {
+    tableNumber,
+    items: items.map((i) => ({ productId: i.productId, name: i.name, price: i.price, quantity: i.quantity, note: i.note ?? '' })),
+    updatedAt: serverTimestamp(),
+  })
+}
+
+export async function clearTableCart(tableNumber: string): Promise<void> {
+  await deleteDoc(doc(db, 'mesas', mesaDocId(tableNumber)))
+}
+
+export function subscribeTableCarts(onData: (carts: TableCart[]) => void, onError?: (msg: string) => void): Unsubscribe {
+  return onSnapshot(collection(db, 'mesas'),
+    (snap) => {
+      const carts: TableCart[] = mapSnapshot(snap, (d) => {
+        const data = d.data()
+        return {
+          id: d.id,
+          tableNumber: data.tableNumber ?? '',
+          items: itemsFromData(data.items),
+          updatedAt: data.updatedAt?.toMillis?.() ?? 0,
+        }
+      })
+      onData(carts)
+    },
+    (err) => {
+      console.error('[mesas] listener error:', err)
+      onError?.('No se pudieron cargar los carritos de mesa.')
     })
 }
 

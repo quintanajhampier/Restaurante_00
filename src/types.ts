@@ -156,6 +156,16 @@ export function newTableToken(): string {
   return Math.random().toString(36).slice(2) + Date.now().toString(36)
 }
 
+// Carrito sin enviar guardado por mesa en /mesas/mesa_{numero}:
+// si el comensal se sale y vuelve a escanear el QR, recupera lo
+// que había elegido antes de enviar el pedido.
+export interface TableCart {
+  id: string
+  tableNumber: string
+  items: OrderItem[]
+  updatedAt: number
+}
+
 export type ExpenseCategory = 'ingredientes' | 'bebidas' | 'insumos' | 'servicios' | 'otros'
 
 export interface Expense {

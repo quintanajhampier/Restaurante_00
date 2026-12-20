@@ -352,6 +352,35 @@ service cloud.firestore {
     }
 
     // ============================================================
+    // CARRITO POR MESA — /mesas/mesa_{numero}
+    // ============================================================
+    // Carrito SIN enviar del comensal, guardado por mesa para que
+    // al volver a escanear el QR recupere lo que había elegido.
+    // Cualquier cliente puede leer/escribir (el acceso es por
+    // capacidad del QR, igual que /tables): el personal de cocina
+    // y caja puede finalizar y limpiar la mesa.
+
+    match /mesas/{mesaId} {
+      allow read: if isClient() || isActiveStaff();
+
+      allow create, update: if (isClient()
+          && request.resource.data.keys().hasOnly(['tableNumber', 'items', 'updatedAt'])
+          && request.resource.data.tableNumber is string
+          && request.resource.data.tableNumber.size() >= 1
+          && request.resource.data.tableNumber.size() <= 10
+          && request.resource.data.items is list
+          && request.resource.data.items.size() <= 30
+          && request.resource.data.updatedAt == request.time)
+        || (isActiveStaff()
+          && request.resource.data.keys().hasOnly(['tableNumber', 'items', 'updatedAt'])
+          && request.resource.data.tableNumber is string
+          && request.resource.data.items is list
+          && request.resource.data.items.size() <= 30);
+
+      allow delete: if isClient() || isActiveStaff();
+    }
+
+    // ============================================================
     // DENEGACIÓN POR DEFECTO
     // ============================================================
 
