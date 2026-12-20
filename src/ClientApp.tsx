@@ -13,7 +13,6 @@ import {
   loadTableSession, saveTableSession, clearTableSession, readQrToken,
   loadCartDraft, saveCartDraft,
 } from './lib/tableSession'
-
 // Cronómetro en vivo: corre desde que se tomó el pedido y se detiene
 // cuando el mozo confirma la entrega (deliveredAt). Se redibuja cada segundo.
 function OrderTimer({ order }: { order: Order }) {
@@ -123,8 +122,8 @@ function DetailModal({ product, onAdd, onClose }: { product: MenuItem; onAdd: (p
   </div>
 }
 
-// Pantalla de acceso exclusiva del menú del cliente (ruta /mesa).
-function ClientGate() {
+// Aviso cuando el menú no pudo abrirse (sin conexión o Firebase caído).
+function ClientBootError({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
     <div className="login-screen">
       <div className="login-card">
@@ -132,72 +131,18 @@ function ClientGate() {
           <div className="logo-mark">S</div>
           <div><strong>Salvia</strong><span>RESTAURANT OS</span></div>
         </div>
-        <h1 className="login-title">Menú de Casa Misti</h1>
-        <p className="login-subtitle">Escanea el QR de tu mesa o entra como cliente</p>
-        <div className="panel-selector">
-          <a className="panel-option" href="/mesa/entrar">
-            <div className="panel-option-icon"><Icon name="users" size={22} /></div>
-            <div className="panel-option-text">
-              <strong>Cliente frecuente</strong>
-              <span>Entrar con mi correo y ver mi historial de pedidos</span>
-            </div>
-            <Icon name="arrow" size={16} />
-          </a>
-          <a className="panel-option" href="/mesa/registro">
-            <div className="panel-option-icon"><Icon name="plus" size={22} /></div>
-            <div className="panel-option-text">
-              <strong>Crear cuenta</strong>
-              <span>Regístrate con tu correo para guardar tus pedidos</span>
-            </div>
-            <Icon name="arrow" size={16} />
-          </a>
-          <a className="panel-option" href="/mesa/rapido">
-            <div className="panel-option-icon"><Icon name="phone" size={22} /></div>
-            <div className="panel-option-text">
-              <strong>Entrar sin correo</strong>
-              <span>Para clientes casuales, sin dejar historial</span>
-            </div>
-            <Icon name="arrow" size={16} />
-          </a>
-        </div>
-        <a className="login-reset-link" href="/">Soy del personal</a>
+        <h1 className="login-title">No pudimos abrir tu menú</h1>
+        <p className="login-subtitle">Inténtalo de nuevo en unos segundos</p>
+        <div className="login-error">{message}</div>
+        <button className="login-submit" onClick={onRetry}>Reintentar</button>
       </div>
     </div>
   )
 }
 
-// Pantalla de acceso por correo del cliente (rutas /mesa/entrar y /mesa/registro).
-function ClientAuthScreen({ mode }: { mode: 'login' | 'register' }) {
-  const { loginClientEmail, registerClient, error } = useAuth()
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-  const [name, setName] = useState('')
-  const [loading, setLoading] = useState(false)
-  const [localError, setLocalError] = useState<string | null>(null)
-  const displayError = localError || error
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    setLocalError(null)
-    if (!email.trim() || !password) {
-      setLocalError('Completa tu correo y contraseña.')
-      return
-    }
-    if (mode === 'register' && password.length < 6) {
-      setLocalError('La contraseña debe tener al menos 6 caracteres.')
-      return
-    }
-    setLoading(true)
-    try {
-      if (mode === 'register') await registerClient(email.trim(), password, name)
-      else await loginClientEmail(email.trim(), password)
-    } catch {
-      // el error se establece en el contexto
-    } finally {
-      setLoading(false)
-    }
-  }
-
+// El personal que abre el enlace de mesa ve un aviso claro en lugar
+// del menú: su sesión es de trabajo, no de comensal.
+function StaffOnClientRoute({ role }: { role: Role }) {
   return (
     <div className="login-screen">
       <div className="login-card">
@@ -205,63 +150,41 @@ function ClientAuthScreen({ mode }: { mode: 'login' | 'register' }) {
           <div className="logo-mark">S</div>
           <div><strong>Salvia</strong><span>RESTAURANT OS</span></div>
         </div>
-        <a className="panel-back" href="/mesa"><Icon name="arrow" size={14} /> Volver</a>
-        <h1 className="login-title">{mode === 'register' ? 'Crea tu cuenta' : 'Bienvenido de vuelta'}</h1>
-        <p className="login-subtitle">{mode === 'register' ? 'Guarda tu historial de pedidos en Casa Misti' : 'Ingresa con tu correo de cliente'}</p>
-        <form className="login-form" onSubmit={handleSubmit}>
-          {mode === 'register' && (
-            <label className="login-field">
-              <span>Nombre (opcional)</span>
-              <div className="login-input-wrap">
-                <Icon name="users" size={16} />
-                <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Ej. Lucía Torres" disabled={loading} />
-              </div>
-            </label>
-          )}
-          <label className="login-field">
-            <span>Correo</span>
-            <div className="login-input-wrap">
-              <Icon name="users" size={16} />
-              <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="tucorreo@gmail.com" autoComplete="email" disabled={loading} />
-            </div>
-          </label>
-          <label className="login-field">
-            <span>Contraseña</span>
-            <div className="login-input-wrap">
-              <Icon name="lock" size={16} />
-              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={mode === 'register' ? 'Mínimo 6 caracteres' : '••••••••'} autoComplete={mode === 'register' ? 'new-password' : 'current-password'} disabled={loading} />
-            </div>
-          </label>
-          {displayError && <div className="login-error">{displayError}</div>}
-          <button type="submit" className="login-submit" disabled={loading}>
-            {loading ? (mode === 'register' ? 'Creando cuenta…' : 'Verificando…') : (mode === 'register' ? 'Crear cuenta y entrar' : 'Entrar al menú')}
-            {!loading && <Icon name="arrow" size={16} />}
-          </button>
-          <a className="login-reset-link" href="/mesa">Usar otro método de acceso</a>
-        </form>
+        <h1 className="login-title">Sesión del personal detectada</h1>
+        <p className="login-subtitle">El menú de mesa es solo para clientes. Cierra tu sesión para probarlo.</p>
+        <div style={{ display: 'flex', justifyContent: 'center' }}><LogoutButton role={role} /></div>
       </div>
     </div>
   )
 }
 
-// Ruta independiente del cliente: /mesa, /menu, /mesa/entrar,
-// /mesa/registro y /mesa/rapido. Mantiene la sincronización en
-// tiempo real con la carta, las mesas y los pedidos. Si ya hay una
-// sesión de cliente activa, entra directo a su menú.
+// Ruta independiente del cliente: /mesa y /menu. Entra DIRECTO al
+// menú, sin pantallas de acceso: escanear el QR abre la carta de la
+// mesa. La sesión anónima queda guardada en el navegador por Firebase,
+// así que si el celular se apaga o recarga, vuelve a su mesa y sus
+// pedidos sin volver a entrar. La sesión se limpia sola cuando caja
+// confirma el pago (ver efecto en ClientApp).
 export function ClientRoutes() {
-  const { user, loading } = useAuth()
-  const path = window.location.pathname
+  const { user, loading, loginClient, error } = useAuth()
+  const [attempted, setAttempted] = useState(false)
 
-  if (firebaseInitError) return <ClientGate />
-  if (loading) return <ClientLoadingScreen />
+  // Un cierre de sesión (o un intento fallido) vuelve a habilitar el
+  // intento automático, sin bucles: cada intento marca `attempted`.
+  useEffect(() => {
+    if (!loading && !user && !error) setAttempted(false)
+  }, [loading, user, error])
 
-  const isClientSession = user?.role === 'client'
-  if (isClientSession && user) return <ClientApp role="client" />
+  useEffect(() => {
+    if (loading || user || error || attempted) return
+    setAttempted(true)
+    void loginClient().catch(() => {})
+  }, [loading, user, error, attempted, loginClient])
 
-  if (path === '/mesa/entrar') return <ClientAuthScreen mode="login" />
-  if (path === '/mesa/registro') return <ClientAuthScreen mode="register" />
-  if (path === '/mesa/rapido') return <QuickClient />
-  return <ClientGate />
+  if (firebaseInitError) return <ClientBootError message={firebaseInitError} onRetry={() => window.location.reload()} />
+  if (loading || (!user && !error)) return <ClientLoadingScreen />
+  if (!user) return <ClientBootError message={error ?? 'Sin conexión con el restaurante.'} onRetry={() => { void loginClient().catch(() => {}) }} />
+  if (user.role !== 'client') return <StaffOnClientRoute role={user.role} />
+  return <ClientApp role="client" />
 }
 
 function ClientLoadingScreen() {
@@ -273,58 +196,6 @@ function ClientLoadingScreen() {
           <div><strong>Salvia</strong><span>RESTAURANT OS</span></div>
         </div>
         <div className="login-loading"><div className="login-spinner" /><p>Conectando al menú…</p></div>
-      </div>
-    </div>
-  )
-}
-
-function QuickClient() {
-  const { loginClient, error } = useAuth()
-  const [loading, setLoading] = useState(false)
-  const [localError, setLocalError] = useState<string | null>(null)
-  const displayError = localError || error
-
-  const handleQuickLogin = async () => {
-    setLocalError(null)
-    setLoading(true)
-    try {
-      await loginClient()
-    } catch {
-      // el error se establece en el contexto
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  useEffect(() => { void handleQuickLogin() }, [])
-
-  if (displayError) {
-    return (
-      <div className="login-screen">
-        <div className="login-card">
-          <div className="login-brand">
-            <div className="logo-mark">S</div>
-            <div><strong>Salvia</strong><span>RESTAURANT OS</span></div>
-          </div>
-          <h1 className="login-title">No pudimos abrir tu menú</h1>
-          <p className="login-subtitle">Inténtalo de nuevo en unos segundos</p>
-          <div className="login-error">{displayError}</div>
-          <button className="login-submit" onClick={handleQuickLogin} disabled={loading}>Reintentar</button>
-          <a className="login-reset-link" href="/mesa">Volver</a>
-        </div>
-      </div>
-    )
-  }
-
-  return (
-    <div className="login-screen">
-      <div className="login-card">
-        <div className="login-brand">
-          <div className="logo-mark">S</div>
-          <div><strong>Salvia</strong><span>RESTAURANT OS</span></div>
-        </div>
-        <div className="login-loading"><div className="login-spinner" /><p>Conectando al menú QR…</p></div>
-      <a className="login-reset-link" href="/mesa">Volver</a>
       </div>
     </div>
   )
