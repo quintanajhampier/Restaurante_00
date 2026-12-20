@@ -1,23 +1,17 @@
-import { useState, useEffect, useRef, useMemo } from 'react'
+import { useState, useEffect, useMemo, lazy, Suspense } from 'react'
 import { Icon } from './components/Icon'
-import { LogoutButton } from './components/LogoutButton'
 import { Logo, ErrorBanner, ORDER_STATUS_INFO } from './components/SharedUI'
 import { useAuth } from './lib/auth'
 import { firebaseInitError } from './lib/firebase'
 import { LoginScreen } from './components/LoginScreen'
-import type { IconName, Role, MenuItem, Category, TableInfo, Order, ServiceRequest, Payment, Expense, Review, AttendanceRecord, Employee, ExpenseCategory, ReviewKind, ReviewStatus } from './types'
 import { ROLE_LABELS } from './types'
+import type { IconName, Role } from './types'
 import {
-  subscribeProducts, subscribeCategories,
-  subscribeTables, subscribeOrders, subscribeServiceRequests,
-  createProduct, updateProduct, deleteProduct, createCategory, deleteCategory,
-  createTable, deleteTable, ensureTableToken, regenerateTableToken,
-  updateOrderStatus, updateServiceRequestStatus,
-  subscribePayments, verifyPayment, registerCashPayment,
-  subscribeExpenses, createExpense, deleteExpense,
-  subscribeReviews, updateReview,
-  subscribeEmployees, subscribeAttendance, updateEmployeeStatus, createEmployeeRecord,
+  subscribeProducts, subscribeTables, subscribeOrders, subscribeServiceRequests,
+  subscribePayments, fetchExpensesOnce, fetchReviewsOnce, fetchAttendanceOnce, fetchEmployeesOnce,
 } from './lib/firestore'
+import { fmtMoney, startOfToday, startOfMonth, activeTableIds } from './staff/shared'
+import type { MenuItem, TableInfo, Order, ServiceRequest, Payment, Expense, Review, AttendanceRecord, Employee } from './types'
 
 const adminNav = [
   ['dashboard', 'Vista general', 'grid'], ['products', 'Productos', 'bag'],
@@ -26,51 +20,18 @@ const adminNav = [
   ['expenses', 'Gastos e insumos', 'wallet'],
 ] as const
 
+// Cada módulo se descarga solo al entrar; el arranque trae únicamente
+// la Vista general.
+const ProductsView = lazy(() => import('./staff/admin/ProductsView').then((m) => ({ default: m.ProductsView })))
+const TablesView = lazy(() => import('./staff/admin/TablesView').then((m) => ({ default: m.TablesView })))
+const ExpensesView = lazy(() => import('./staff/admin/ExpensesView').then((m) => ({ default: m.ExpensesView })))
+const EmployeesView = lazy(() => import('./staff/admin/EmployeesView').then((m) => ({ default: m.EmployeesView })))
+const ReportsView = lazy(() => import('./staff/admin/ReportsView').then((m) => ({ default: m.ReportsView })))
+const ReviewsView = lazy(() => import('./staff/admin/ReviewsView').then((m) => ({ default: m.ReviewsView })))
 
-
-// Rango de fechas local (inicio del día en la zona horaria del restaurante)
-function startOfToday(): number { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime() }
-function startOfWeek(): number {
-  const now = new Date()
-  const monday = new Date(now)
-  monday.setDate(now.getDate() - ((now.getDay() + 6) % 7))
-  monday.setHours(0, 0, 0, 0)
-  return monday.getTime()
+function ModuleFallback() {
+  return <div className="loading-state"><div className="login-spinner"/><p>Cargando módulo…</p></div>
 }
-function startOfMonth(): number { const d = new Date(); d.setDate(1); d.setHours(0, 0, 0, 0); return d.getTime() }
-
-const fmtMoney = (n: number) => `S/ ${n.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-
-// Cronómetro de cocina: cuenta cuánto tiempo lleva el pedido en demora
-// desde que se tomó, y se congela cuando cocina lo marca como listo.
-function KitchenTimer({ order }: { order: Order }) {
-  const [now, setNow] = useState(() => Date.now())
-  const running = !['ready', 'delivered', 'paid', 'cancelled'].includes(order.status)
-  useEffect(() => {
-    if (!running) return
-    const t = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(t)
-  }, [running])
-  const end = running ? now : (order.preparedAt ?? now)
-  const elapsed = Math.max(0, end - (order.createdAt || end))
-  const mins = Math.floor(elapsed / 60000)
-  const secs = Math.floor((elapsed % 60000) / 1000)
-  const late = running && mins >= 15
-  return <span className={`order-timer ${late ? 'late' : ''} ${!running ? 'done' : ''}`}>
-    <Icon name="clock" size={12} />
-    {running ? `Demorado: ${mins}:${String(secs).padStart(2, '0')}` : `Listo en ${mins} min`}
-  </span>
-}
-
-// Mesas con pedido activo (no pagado ni cancelado): ocupadas.
-// Al quedar pagado, la mesa vuelve a estar disponible.
-function activeTableIds(orders: Order[]): Set<string> {
-  return new Set(orders.filter((o) => o.tableId && !['paid', 'cancelled'].includes(o.status)).map((o) => o.tableId))
-}
-
-// ==================================================================
-// PANELES DE OPERACIÓN
-// ==================================================================
 
 function TopBar({ title, subtitle }: { title: string; subtitle: string }) {
   const { user } = useAuth()
@@ -87,21 +48,22 @@ function TopBar({ title, subtitle }: { title: string; subtitle: string }) {
 }
 
 function AdminDashboard() {
+  // En tiempo real solo lo operativo del día a día: pedidos, pagos,
+  // mesas, solicitudes, carta. Lo demás (gastos, reseñas, asistencia,
+  // equipo) se lee una vez al entrar; no cambia minuto a minuto.
   const [orders, setOrders] = useState<Order[]>([])
   const [payments, setPayments] = useState<Payment[]>([])
   const [tables, setTables] = useState<TableInfo[]>([])
   const [serviceReqs, setServiceReqs] = useState<ServiceRequest[]>([])
+  const [products, setProducts] = useState<MenuItem[]>([])
   const [expenses, setExpenses] = useState<Expense[]>([])
   const [reviews, setReviews] = useState<Review[]>([])
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([])
   const [employees, setEmployees] = useState<Employee[]>([])
-  const [products, setProducts] = useState<MenuItem[]>([])
   const [loading, setLoading] = useState(true)
   const [listenerError, setListenerError] = useState<string | null>(null)
 
   useEffect(() => {
-    // Cada lista marca su carga (o su error) para no bloquear la vista
-    // si una fuente de datos falla.
     let done = 0
     const step = () => { done++; if (done >= 9) setLoading(false) }
     const track = <T,>(fn: (cb: (v: T) => void, err?: (m: string) => void) => () => void, setter: (v: T) => void) => {
@@ -112,10 +74,10 @@ function AdminDashboard() {
       track(subscribePayments, setPayments),
       track(subscribeTables, setTables),
       track(subscribeServiceRequests, setServiceReqs),
-      track(subscribeExpenses, setExpenses),
-      track(subscribeReviews, setReviews),
-      track(subscribeAttendance, setAttendance),
-      track(subscribeEmployees, setEmployees),
+      track(fetchExpensesOnce, setExpenses),
+      track(fetchReviewsOnce, setReviews),
+      track(fetchAttendanceOnce, setAttendance),
+      track(fetchEmployeesOnce, setEmployees),
       track(subscribeProducts, setProducts),
     ]
     return () => unsubs.forEach((u) => u())
@@ -178,8 +140,6 @@ function AdminDashboard() {
     return [...sales.values()].sort((a, b) => b.units - a.units).slice(0, 3)
   }, [orders, priceMap])
 
-  // Métodos de pago calculados desde datos reales, con soporte
-  // para cualquier método (no solo efectivo/Yape).
   const methodTotals = useMemo(() => {
     const byMethod = new Map<string, number>()
     for (const p of paidPayments) byMethod.set(p.method, (byMethod.get(p.method) ?? 0) + p.amount)
@@ -253,682 +213,6 @@ function AdminDashboard() {
   </div>
 }
 
-function ProductsView() {
-  const [products, setProducts] = useState<MenuItem[]>([])
-  const [categories, setCategories] = useState<Category[]>([])
-  const [loading, setLoading] = useState(true)
-  const [search, setSearch] = useState('')
-  const [activeCat, setActiveCat] = useState('all')
-  const [editing, setEditing] = useState<MenuItem | null>(null)
-  const [showForm, setShowForm] = useState(false)
-
-  useEffect(() => {
-    const unsubP = subscribeProducts((items) => { setProducts(items); setLoading(false) })
-    const unsubC = subscribeCategories((cats) => setCategories(cats))
-    return () => { unsubP(); unsubC() }
-  }, [])
-
-  const filtered = products.filter((p) => {
-    const matchesSearch = !search || p.name.toLowerCase().includes(search.toLowerCase()) || p.description.toLowerCase().includes(search.toLowerCase())
-    const matchesCat = activeCat === 'all' || p.category === activeCat
-    return matchesSearch && matchesCat
-  })
-
-  const catCount = (catId: string) => catId === 'all' ? products.length : products.filter((p) => p.category === catId).length
-
-  return <div className="module-view">
-    <div className="module-toolbar">
-      <div className="search"><Icon name="search"/><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Buscar producto o categoría"/></div>
-      <button className="primary" onClick={() => { setEditing(null); setShowForm(true) }}><Icon name="plus"/> Nuevo producto</button>
-    </div>
-    <div className="category-tabs">
-      <button className={activeCat === 'all' ? 'active' : ''} onClick={() => setActiveCat('all')}>Todos <b>{catCount('all')}</b></button>
-      {categories.map((c) => <button key={c.id} className={activeCat === c.id ? 'active' : ''} onClick={() => setActiveCat(c.id)}>{c.name} <b>{catCount(c.id)}</b></button>)}
-    </div>
-    {loading ? <div className="loading-state"><div className="login-spinner"/><p>Cargando productos…</p></div> :
-    <div className="table-card">
-      <div className="data-row data-head"><span>PRODUCTO</span><span>CATEGORÍA</span><span>PRECIO</span><span>DISPONIBILIDAD</span><span></span><span></span></div>
-      {filtered.length === 0 ? <div className="empty-state"><p>No hay productos para mostrar.</p></div> :
-      filtered.map((p) => <div className="data-row" key={p.id}>
-        <span className="product-cell"><img src={p.imageUrl || '/assets/chaufa.png'}/><span><strong>{p.name}</strong><small>{p.description}</small></span></span>
-        <span>{categories.find((c) => c.id === p.category)?.name || 'Sin categoría'}</span>
-        <strong>S/ {p.price.toFixed(2)}</strong>
-        <span><i className={`toggle ${p.isAvailable ? 'on' : ''}`} /> {p.isAvailable ? 'Disponible' : 'Agotado'}</span>
-        <span></span>
-        <div className="row-actions">
-          <button className="icon-button" onClick={() => { setEditing(p); setShowForm(true) }}><Icon name="edit" size={14}/></button>
-          <button className="icon-button" onClick={async () => { if (confirm(`¿Eliminar "${p.name}"?`)) await deleteProduct(p.id) }}><Icon name="trash" size={14}/></button>
-        </div>
-      </div>)}
-    </div>}
-    {showForm && <ProductForm product={editing} categories={categories} onClose={() => setShowForm(false)} />}
-  </div>
-}
-
-function ProductForm({ product, categories, onClose }: { product: MenuItem | null; categories: Category[]; onClose: () => void }) {
-  const [name, setName] = useState(product?.name ?? '')
-  const [description, setDescription] = useState(product?.description ?? '')
-  const [price, setPrice] = useState(product?.price ?? 0)
-  const [category, setCategory] = useState(product?.category ?? (categories[0]?.id ?? ''))
-  const [isAvailable, setIsAvailable] = useState(product?.isAvailable ?? true)
-  const [imageUrl, setImageUrl] = useState(product?.imageUrl ?? '')
-  const [imagePublicId, setImagePublicId] = useState<string>(product?.imagePublicId ?? '')
-  const [uploading, setUploading] = useState(false)
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const fileRef = useRef<HTMLInputElement>(null)
-
-  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-    setUploading(true)
-    setError(null)
-    try {
-      const { uploadProductImage } = await import('./lib/storage')
-      const result = await uploadProductImage(file)
-      setImageUrl(result.url)
-      setImagePublicId(result.publicId)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error al subir la imagen.')
-    } finally {
-      setUploading(false)
-    }
-  }
-
-  const handleSave = async () => {
-    setError(null)
-    if (!name.trim()) { setError('El nombre es obligatorio.'); return }
-    if (price < 0) { setError('El precio no puede ser negativo.'); return }
-    setSaving(true)
-    try {
-      const data = { name: name.trim(), description: description.trim(), price, category, imageUrl, imagePublicId, isAvailable }
-      if (product) {
-        await updateProduct(product.id, data)
-      } else {
-        await createProduct(data)
-      }
-      onClose()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error al guardar.')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return <div className="modal-backdrop" onClick={onClose}>
-    <div className="product-form-modal" onClick={(e) => e.stopPropagation()}>
-      <div className="form-modal-head">
-        <h2>{product ? 'Editar producto' : 'Nuevo producto'}</h2>
-        <button className="modal-close" onClick={onClose}><Icon name="close" size={18}/></button>
-      </div>
-      <div className="form-modal-body">
-        <label className="form-field"><span>Nombre</span><input value={name} onChange={(e) => setName(e.target.value)} placeholder="Ej. Arroz chaufa especial"/></label>
-        <label className="form-field"><span>Descripción</span><textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Ingredientes, preparación…"/></label>
-        <div className="form-row">
-          <label className="form-field"><span>Precio (S/)</span><input type="number" step="0.01" min="0" value={price} onChange={(e) => setPrice(parseFloat(e.target.value) || 0)}/></label>
-          <label className="form-field"><span>Categoría</span>
-            <select value={category} onChange={(e) => setCategory(e.target.value)}>
-              {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-              {categories.length === 0 && <option value="">Sin categorías</option>}
-            </select>
-          </label>
-        </div>
-        <label className="form-field"><span>Imagen del producto</span>
-          <div className="image-upload-area">
-            {imageUrl && <img src={imageUrl} className="image-preview" />}
-            <input ref={fileRef} type="file" accept="image/jpeg,image/jpg,image/png,image/webp" onChange={handleImageUpload} style={{ display: 'none' }} />
-            <button type="button" className="secondary" onClick={() => fileRef.current?.click()} disabled={uploading}>
-              {uploading ? 'Subiendo…' : imageUrl ? 'Cambiar imagen' : 'Subir imagen (JPG, PNG, WebP · máx. 5 MB)'}
-            </button>
-          </div>
-        </label>
-        <label className="form-field"><span>Disponibilidad</span>
-          <button type="button" className="toggle-button" onClick={() => setIsAvailable(!isAvailable)}>
-            <i className={`toggle ${isAvailable ? 'on' : ''}`} /> {isAvailable ? 'Disponible' : 'Agotado'}
-          </button>
-        </label>
-        {error && <div className="login-error">{error}</div>}
-      </div>
-      <div className="form-modal-foot">
-        <button className="secondary" onClick={onClose}>Cancelar</button>
-        <button className="primary" onClick={handleSave} disabled={saving}>{saving ? 'Guardando…' : 'Guardar'}</button>
-      </div>
-    </div>
-  </div>
-}
-
-function TablesView() {
-  const [tables, setTables] = useState<TableInfo[]>([])
-  const [orders, setOrders] = useState<Order[]>([])
-  const [loading, setLoading] = useState(true)
-  const [showForm, setShowForm] = useState(false)
-  const [newNumber, setNewNumber] = useState('')
-  const [newSeats, setNewSeats] = useState(4)
-  const [qrTable, setQrTable] = useState<TableInfo | null>(null)
-
-  useEffect(() => {
-    const unsub = subscribeTables((items) => { setTables(items); setLoading(false) })
-    const unsubO = subscribeOrders(setOrders)
-    return () => { unsub(); unsubO() }
-  }, [])
-
-  const statusLabels: Record<TableInfo['status'], string> = { free: 'Disponible', busy: 'Ocupada', prep: 'En preparación', ready: 'Pedido listo', due: 'Cuenta pendiente' }
-  // Estado automático: la mesa está ocupada mientras tenga un pedido
-  // activo y vuelve a estar disponible en cuanto queda pagado.
-  const occupied = activeTableIds(orders)
-  const effectiveStatus = (t: TableInfo): TableInfo['status'] => occupied.has(t.id) ? 'busy' : t.status
-
-  const handleCreate = async () => {
-    if (!newNumber.trim()) return
-    await createTable(newNumber.trim(), newSeats)
-    setNewNumber('')
-    setNewSeats(4)
-    setShowForm(false)
-  }
-
-  // Mesas creadas antes de los enlaces QR no tienen token: se genera
-  // uno en cuanto se abre esta vista.
-  useEffect(() => {
-    for (const t of tables) {
-      if (!t.token) void ensureTableToken(t.id, t.token)
-    }
-  }, [tables])
-
-  const tableLink = (t: TableInfo): string => {
-    const baseUrl = import.meta.env.VITE_PUBLIC_APP_URL?.replace(/\/+$/, '') || 'https://restaurante-00-bdni.vercel.app'
-    return `${baseUrl}/mesa?mesa=${t.token}`
-  }
-
-  const handleRegenerate = async (t: TableInfo) => {
-    if (!confirm(`¿Regenerar el QR de la mesa ${t.number}? Los enlaces y códigos ya impresos dejarán de funcionar.`)) return
-    try {
-      await regenerateTableToken(t.id)
-      alert(`QR de la mesa ${t.number} regenerado. Vuelve a descargar e imprimir el código.`)
-    } catch {
-      alert('No se pudo regenerar el QR de la mesa.')
-    }
-  }
-
-  const copyLink = async (t: TableInfo) => {
-    try {
-      await navigator.clipboard.writeText(tableLink(t))
-      alert(`Enlace de la mesa ${t.number} copiado.`)
-    } catch {
-      alert(tableLink(t))
-    }
-  }
-
-  return <div className="module-view">
-    <div className="module-toolbar">
-      <div className="summary-pills">
-        <span><i className="free"/>{tables.filter((t) => effectiveStatus(t) === 'free').length} disponibles</span>
-        <span><i className="busy"/>{tables.filter((t) => effectiveStatus(t) !== 'free').length} ocupadas</span>
-      </div>
-      <button className="primary" onClick={() => setShowForm(true)}><Icon name="plus"/> Nueva mesa</button>
-    </div>
-    {loading ? <div className="loading-state"><div className="login-spinner"/><p>Cargando mesas…</p></div> :
-    <div className="tables-grid">{tables.map((t) => <article className="table-tile" key={t.id}>
-      <div className="table-tile-top"><span>MESA</span>
-        <div className="row-actions">
-          <button onClick={() => { if (confirm(`¿Eliminar la mesa ${t.number}?`)) deleteTable(t.id) }}><Icon name="trash" size={14}/></button>
-        </div>
-      </div>
-      <strong>{t.number}</strong>
-      <span className={`status-badge ${effectiveStatus(t)}`}><i/>{statusLabels[effectiveStatus(t)]}</span>
-      <div className="table-meta"><span>Asientos <b>{t.seats}</b></span></div>
-      <div className="table-qr-actions" style={{ display: 'flex', gap: 6, marginTop: 8 }}>
-        <button className="secondary" style={{ flex: 1, padding: '6px 8px', fontSize: 10, borderRadius: 7, border: '1px solid #dbdad1', background: '#fff' }} onClick={() => setQrTable(t)}>
-          <Icon name="grid" size={12}/> Ver QR
-        </button>
-        <button className="secondary" style={{ flex: 1, padding: '6px 8px', fontSize: 10, borderRadius: 7, border: '1px solid #dbdad1', background: '#fff' }} onClick={() => void copyLink(t)}>
-          <Icon name="arrow" size={12}/> Copiar enlace
-        </button>
-      </div>
-      <button className="secondary" style={{ width: '100%', padding: '6px 8px', fontSize: 10, borderRadius: 7, border: '1px solid #dbdad1', background: '#fff', marginTop: 6 }} onClick={() => void handleRegenerate(t)}>
-        <Icon name="settings" size={12}/> Regenerar QR
-      </button>
-    </article>)}</div>}
-    {qrTable && <QrModal table={qrTable} link={tableLink(qrTable)} onClose={() => setQrTable(null)} />}
-    {showForm && <div className="modal-backdrop" onClick={() => setShowForm(false)}>
-      <div className="product-form-modal" onClick={(e) => e.stopPropagation()}>
-        <div className="form-modal-head"><h2>Nueva mesa</h2><button className="modal-close" onClick={() => setShowForm(false)}><Icon name="close" size={18}/></button></div>
-        <div className="form-modal-body">
-          <label className="form-field"><span>Número de mesa</span><input value={newNumber} onChange={(e) => setNewNumber(e.target.value)} placeholder="Ej. 09"/></label>
-          <label className="form-field"><span>Asientos</span><input type="number" min="1" max="20" value={newSeats} onChange={(e) => setNewSeats(parseInt(e.target.value) || 4)}/></label>
-        </div>
-        <div className="form-modal-foot"><button className="secondary" onClick={() => setShowForm(false)}>Cancelar</button><button className="primary" onClick={handleCreate}>Crear mesa</button></div>
-      </div>
-    </div>}
-  </div>
-}
-
-// Modal de QR: muestra el código real para imprimir y el enlace
-// directo de la mesa (ej. https://…/mesa?mesa=<token>).
-function QrModal({ table, link, onClose }: { table: TableInfo; link: string; onClose: () => void }) {
-  const [qrDataUrl, setQrDataUrl] = useState('')
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    let active = true
-    import('qrcode').then(({ toDataURL }) => toDataURL(link, { width: 320, margin: 2 }))
-      .then((url) => { if (active) setQrDataUrl(url) })
-      .catch(() => { if (active) setError('No se pudo generar el código QR.') })
-    return () => { active = false }
-  }, [link])
-
-  const downloadQr = () => {
-    if (!qrDataUrl) return
-    const a = document.createElement('a')
-    a.href = qrDataUrl
-    a.download = `qr-mesa-${table.number}.png`
-    a.click()
-  }
-
-  return <div className="modal-backdrop" onClick={onClose}>
-    <div className="product-form-modal" style={{ maxWidth: 360 }} onClick={(e) => e.stopPropagation()}>
-      <div className="form-modal-head"><h2>Mesa {table.number}</h2><button className="modal-close" onClick={onClose}><Icon name="close" size={18}/></button></div>
-      <div className="form-modal-body" style={{ alignItems: 'center', display: 'flex', flexDirection: 'column', gap: 12 }}>
-        {error ? <div className="login-error">{error}</div> :
-          qrDataUrl ? <img src={qrDataUrl} alt={`QR de la mesa ${table.number}`} style={{ width: 220, height: 220, borderRadius: 12, border: '1px solid #e5e4dc' }}/> :
-          <div className="login-loading"><div className="login-spinner"/><p>Generando QR…</p></div>}
-        <p style={{ fontSize: 11, color: '#666', textAlign: 'center', wordBreak: 'break-all' }}>{link}</p>
-        <p style={{ fontSize: 10, color: '#888', textAlign: 'center', margin: 0 }}>Quien escanee este código entra directo a la carta de la mesa {table.number}, sin inicio de sesión adicional.</p>
-      </div>
-      <div className="form-modal-foot">
-        <button className="secondary" onClick={() => void navigator.clipboard.writeText(link).then(() => alert('Enlace copiado.'))}>Copiar enlace</button>
-        <button className="primary" onClick={downloadQr} disabled={!qrDataUrl}>Descargar QR</button>
-      </div>
-    </div>
-  </div>
-}
-
-// ==================================================================
-// MÓDULOS ADMINISTRATIVOS REALES
-// ==================================================================
-
-function ExpensesView() {
-  const [expenses, setExpenses] = useState<Expense[]>([])
-  const [loading, setLoading] = useState(true)
-  const [showForm, setShowForm] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => subscribeExpenses((items) => { setExpenses(items); setLoading(false) }, setError), [])
-
-  const today = startOfToday()
-  const week = startOfWeek()
-  const month = startOfMonth()
-  const total = (from: number) => expenses.filter((e) => e.createdAt >= from).reduce((s, e) => s + e.total, 0)
-
-  return <div className="module-view">
-    <div className="module-toolbar">
-      <div className="summary-pills">
-        <span><i className="free"/>Hoy {fmtMoney(total(today))}</span>
-        <span><i className="busy"/>Semana {fmtMoney(total(week))}</span>
-        <span><i className="busy"/>Mes {fmtMoney(total(month))}</span>
-      </div>
-      <button className="primary" onClick={() => setShowForm(true)}><Icon name="plus"/> Nuevo registro</button>
-    </div>
-    <ErrorBanner message={error} onClose={() => setError(null)} />
-    {loading ? <div className="loading-state"><div className="login-spinner"/><p>Cargando gastos…</p></div> :
-    <div className="table-card">
-      <div className="data-row data-head" style={{ gridTemplateColumns: '1fr 1.4fr 1fr .8fr .8fr 40px' }}><span>FECHA</span><span>INGREDIENTE / INSUMO</span><span>PROVEEDOR</span><span>CANTIDAD</span><span>TOTAL</span><span></span></div>
-      {expenses.length === 0 ? <div className="empty-state"><p>No hay gastos registrados. Usa "Nuevo registro" para agregar el primero.</p></div> :
-      expenses.map((e) => <div className="data-row" key={e.id} style={{ gridTemplateColumns: '1fr 1.4fr 1fr .8fr .8fr 40px' }}>
-        <span>{e.date}</span>
-        <span className="product-cell"><span><strong>{e.ingredient}</strong><small>{e.description}</small></span></span>
-        <span>{e.supplier}</span>
-        <span>{e.quantity}</span>
-        <strong>{fmtMoney(e.total)}</strong>
-        <div className="row-actions"><button className="icon-button" onClick={() => { if (confirm('¿Eliminar este registro de gasto?')) deleteExpense(e.id) }}><Icon name="trash" size={14}/></button></div>
-      </div>)}
-    </div>}
-    {showForm && <ExpenseForm onClose={() => setShowForm(false)} />}
-  </div>
-}
-
-function ExpenseForm({ onClose }: { onClose: () => void }) {
-  const [date, setDate] = useState(new Date().toLocaleDateString('en-CA'))
-  const [description, setDescription] = useState('')
-  const [supplier, setSupplier] = useState('')
-  const [ingredient, setIngredient] = useState('')
-  const [quantity, setQuantity] = useState('')
-  const [unitCost, setUnitCost] = useState(0)
-  const [total, setTotal] = useState(0)
-  const [category, setCategory] = useState<ExpenseCategory>('ingredientes')
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const handleSave = async () => {
-    setError(null)
-    if (!ingredient.trim()) { setError('El ingrediente o insumo es obligatorio.'); return }
-    if (total <= 0) { setError('El total debe ser mayor a cero.'); return }
-    setSaving(true)
-    try {
-      await createExpense({ date, description: description.trim(), supplier: supplier.trim(), ingredient: ingredient.trim(), quantity: quantity.trim(), unitCost, total, category })
-      onClose()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error al guardar el gasto.')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return <div className="modal-backdrop" onClick={onClose}>
-    <div className="product-form-modal" onClick={(e) => e.stopPropagation()}>
-      <div className="form-modal-head"><h2>Nuevo registro de gasto</h2><button className="modal-close" onClick={onClose}><Icon name="close" size={18}/></button></div>
-      <div className="form-modal-body">
-        <div className="form-row">
-          <label className="form-field"><span>Fecha de compra</span><input type="date" value={date} onChange={(e) => setDate(e.target.value)}/></label>
-          <label className="form-field"><span>Categoría</span>
-            <select value={category} onChange={(e) => setCategory(e.target.value as ExpenseCategory)}>
-              <option value="ingredientes">Ingredientes</option>
-              <option value="bebidas">Bebidas</option>
-              <option value="insumos">Insumos</option>
-              <option value="servicios">Servicios</option>
-              <option value="otros">Otros</option>
-            </select>
-          </label>
-        </div>
-        <label className="form-field"><span>Ingrediente o insumo</span><input value={ingredient} onChange={(e) => setIngredient(e.target.value)} placeholder="Ej. Arroz superior"/></label>
-        <label className="form-field"><span>Descripción (opcional)</span><textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Detalle de la compra…"/></label>
-        <div className="form-row">
-          <label className="form-field"><span>Proveedor</span><input value={supplier} onChange={(e) => setSupplier(e.target.value)} placeholder="Ej. Mercado Central"/></label>
-          <label className="form-field"><span>Cantidad</span><input value={quantity} onChange={(e) => setQuantity(e.target.value)} placeholder="Ej. 25 kg"/></label>
-        </div>
-        <div className="form-row">
-          <label className="form-field"><span>Costo unitario (S/)</span><input type="number" step="0.01" min="0" value={unitCost} onChange={(e) => setUnitCost(parseFloat(e.target.value) || 0)}/></label>
-          <label className="form-field"><span>Total (S/)</span><input type="number" step="0.01" min="0" value={total} onChange={(e) => setTotal(parseFloat(e.target.value) || 0)}/></label>
-        </div>
-        {error && <div className="login-error">{error}</div>}
-      </div>
-      <div className="form-modal-foot">
-        <button className="secondary" onClick={onClose}>Cancelar</button>
-        <button className="primary" onClick={handleSave} disabled={saving}>{saving ? 'Guardando…' : 'Guardar gasto'}</button>
-      </div>
-    </div>
-  </div>
-}
-
-function EmployeesView() {
-  const [employees, setEmployees] = useState<Employee[]>([])
-  const [attendance, setAttendance] = useState<AttendanceRecord[]>([])
-  const [loading, setLoading] = useState(true)
-  const [showForm, setShowForm] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const { user } = useAuth()
-
-  useEffect(() => {
-    const unsubE = subscribeEmployees((items) => { setEmployees(items); setLoading(false) }, setError)
-    const unsubA = subscribeAttendance(setAttendance, setError)
-    return () => { unsubE(); unsubA() }
-  }, [])
-
-  const today = new Date().toLocaleDateString('en-CA')
-  const todayRecords = attendance.filter((a) => a.date === today)
-
-  const toggleStatus = async (emp: Employee) => {
-    // Cambiar el estado requiere permisos de propietario (las reglas
-    // de Firestore lo validan también en el servidor).
-    try {
-      await updateEmployeeStatus(emp.uid, emp.status === 'active' ? 'inactive' : 'active')
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudo actualizar el empleado.')
-    }
-  }
-
-  return <div className="module-view">
-    <div className="module-toolbar">
-      <div className="summary-pills">
-        <span><i className="free"/>{employees.filter((e) => e.status === 'active').length} activos</span>
-        <span><i className="busy"/>{todayRecords.filter((r) => !r.checkOutAt).length} trabajando ahora</span>
-      </div>
-      <button className="primary" onClick={() => setShowForm(true)}><Icon name="plus"/> Nuevo trabajador</button>
-    </div>
-    <ErrorBanner message={error ?? null} onClose={() => setError(null)} />
-    {loading ? <div className="loading-state"><div className="login-spinner"/><p>Cargando equipo…</p></div> :
-    <>
-    <div className="table-card">
-      <div className="data-row data-head" style={{ gridTemplateColumns: '1.3fr 1fr 1fr .9fr 40px' }}><span>TRABAJADOR</span><span>ROL</span><span>ESTADO</span><span>HOY</span><span></span></div>
-      {employees.length === 0 ? <div className="empty-state"><p>No hay trabajadores registrados.</p></div> :
-      employees.map((emp) => {
-        const record = todayRecords.find((r) => r.employeeId === emp.uid)
-        return <div className="data-row" key={emp.uid} style={{ gridTemplateColumns: '1.3fr 1fr 1fr .9fr 40px' }}>
-          <span className="product-cell"><span><strong>{emp.fullName || 'Sin nombre'}</strong><small>{emp.email}</small></span></span>
-          <span>{ROLE_LABELS[emp.role]}</span>
-          <span>
-            {user?.role === 'owner'
-              ? <button className="toggle-button" style={{ padding: '5px 10px', fontSize: 10 }} onClick={() => toggleStatus(emp)}>
-                  <i className={`toggle ${emp.status === 'active' ? 'on' : ''}`}/> {emp.status === 'active' ? 'Activo' : 'Inactivo'}
-                </button>
-              : <span>{emp.status === 'active' ? 'Activo' : 'Inactivo'}</span>}
-          </span>
-          <span>{record ? (record.checkOutAt ? `Salida ${new Date(record.checkOutAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}` : `Entrada ${new Date(record.checkInAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}`) : '—'}</span>
-          <div className="row-actions"></div>
-        </div>
-      })}
-    </div>
-
-    <div className="panel" style={{ padding: 19 }}>
-      <div className="panel-head"><div><p className="eyebrow">ASISTENCIA</p><h2>Registros de hoy</h2></div><span className="live"><i/> {todayRecords.length} registros</span></div>
-      {todayRecords.length === 0 ? <div className="empty-state"><p>Sin registros de asistencia hoy.</p></div> :
-      todayRecords.map((r) => {
-        const hours = r.checkOutAt ? ((r.checkOutAt - r.checkInAt) / 3600000).toFixed(1) : null
-        const emp = employees.find((e) => e.uid === r.employeeId)
-        const late = new Date(r.checkInAt).getHours() >= 9
-        return <div className="activity-row" key={r.id}>
-          <div className={`status-dot ${late ? 'amber' : 'green'}`}/>
-          <div><strong>{r.employeeName || emp?.fullName || r.employeeId}</strong><span>{late ? 'Entrada tardía' : 'Puntual'} · entrada {new Date(r.checkInAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}{r.checkOutAt ? ` · salida ${new Date(r.checkOutAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}` : ' · aún trabajando'}</span></div>
-          <time>{hours ? `${hours} h` : 'En curso'}</time>
-        </div>
-      })}
-    </div>
-    </>}
-    {showForm && <EmployeeForm onClose={() => setShowForm(false)} />}
-  </div>
-}
-
-function EmployeeForm({ onClose }: { onClose: () => void }) {
-  const [fullName, setFullName] = useState('')
-  const [email, setEmail] = useState('')
-  const [role, setRole] = useState<'admin' | 'cashier' | 'kitchen' | 'waiter'>('waiter')
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const handleSave = async () => {
-    setError(null)
-    if (!fullName.trim() || !email.trim()) { setError('El nombre y el correo son obligatorios.'); return }
-    setSaving(true)
-    try {
-      await createEmployeeRecord(fullName.trim(), email.trim().toLowerCase(), role)
-      onClose()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error al registrar al trabajador.')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return <div className="modal-backdrop" onClick={onClose}>
-    <div className="product-form-modal" onClick={(e) => e.stopPropagation()}>
-      <div className="form-modal-head"><h2>Nuevo trabajador</h2><button className="modal-close" onClick={onClose}><Icon name="close" size={18}/></button></div>
-      <div className="form-modal-body">
-        <label className="form-field"><span>Nombre completo</span><input value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Ej. Lucía Torres"/></label>
-        <label className="form-field"><span>Correo de acceso</span><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="correo@casamisti.pe"/></label>
-        <label className="form-field"><span>Rol</span>
-          <select value={role} onChange={(e) => setRole(e.target.value as typeof role)}>
-            <option value="waiter">Mesero</option>
-            <option value="kitchen">Cocina</option>
-            <option value="cashier">Caja</option>
-            <option value="admin">Administrador</option>
-          </select>
-        </label>
-        <div className="login-error" style={{ background: '#f3ebd7', borderColor: '#e4d5ae', color: '#8a6a25' }}>
-          El trabajador deberá iniciar sesión con este correo. Si aún no tiene cuenta de Firebase Auth, créala desde la consola; el rol quedará vinculado automáticamente.
-        </div>
-        {error && <div className="login-error">{error}</div>}
-      </div>
-      <div className="form-modal-foot">
-        <button className="secondary" onClick={onClose}>Cancelar</button>
-        <button className="primary" onClick={handleSave} disabled={saving}>{saving ? 'Guardando…' : 'Registrar trabajador'}</button>
-      </div>
-    </div>
-  </div>
-}
-
-function ReportsView() {
-  const [payments, setPayments] = useState<Payment[]>([])
-  const [orders, setOrders] = useState<Order[]>([])
-  const [expenses, setExpenses] = useState<Expense[]>([])
-  const [products, setProducts] = useState<MenuItem[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [range, setRange] = useState<'day' | 'week' | 'month'>('day')
-
-  useEffect(() => {
-    const unsubP = subscribePayments((items) => { setPayments(items); setLoading(false) }, setError)
-    const unsubO = subscribeOrders(setOrders, setError)
-    const unsubE = subscribeExpenses(setExpenses, setError)
-    const unsubPr = subscribeProducts(setProducts, setError)
-    return () => { unsubP(); unsubO(); unsubE(); unsubPr() }
-  }, [])
-
-  const from = range === 'day' ? startOfToday() : range === 'week' ? startOfWeek() : startOfMonth()
-  const inRange = payments.filter((p) => p.status === 'paid' && p.createdAt >= from)
-  const sales = inRange.reduce((s, p) => s + p.amount, 0)
-  const ordersInRange = orders.filter((o) => o.createdAt >= from)
-  const paidOrders = ordersInRange.filter((o) => o.status === 'paid').length
-  const expensesInRange = expenses.filter((e) => e.createdAt >= from).reduce((s, e) => s + e.total, 0)
-  const netProfit = sales - expensesInRange
-
-  const topProducts = useMemo(() => {
-    const priceMap = new Map(products.map((p) => [p.id, p.price]))
-    const sales = new Map<string, { name: string; units: number; total: number }>()
-    for (const o of orders.filter((o) => o.createdAt >= from && ['delivered', 'paid'].includes(o.status))) {
-      for (const item of o.items) {
-        const entry = sales.get(item.productId) ?? { name: item.name, units: 0, total: 0 }
-        entry.units += item.quantity
-        entry.total += (priceMap.get(item.productId) ?? 0) * item.quantity
-        sales.set(item.productId, entry)
-      }
-    }
-    return [...sales.values()].sort((a, b) => b.total - a.total).slice(0, 5)
-  }, [orders, products, from])
-
-  return <div className="module-view">
-    <div className="module-toolbar">
-      <div className="summary-pills">
-        {(['day', 'week', 'month'] as const).map((r) => <button key={r} className={`filter-button ${range === r ? 'active' : ''}`} style={range === r ? { background: '#2a2d28', color: 'white', borderColor: '#2a2d28' } : {}} onClick={() => setRange(r)}>
-          {r === 'day' ? 'Hoy' : r === 'week' ? 'Esta semana' : 'Este mes'}
-        </button>)}
-      </div>
-    </div>
-    {loading ? <div className="loading-state"><div className="login-spinner"/><p>Cargando reportes…</p></div> :
-    <>
-    <div className="report-strip">
-      <div><span>VENTAS COBRADAS</span><strong>{fmtMoney(sales)}</strong></div>
-      <div><span>PAGOS VERIFICADOS</span><strong>{inRange.length}</strong></div>
-      <div><span>PEDIDOS</span><strong>{paidOrders} pagados</strong></div>
-      <div><span>GASTOS DEL PERÍODO</span><strong>{fmtMoney(expensesInRange)}</strong></div>
-      <div><span>UTILIDAD NETA</span><strong style={{ color: netProfit >= 0 ? '#5f8b53' : '#b44f35' }}>{fmtMoney(netProfit)}</strong></div>
-    </div>
-    <ErrorBanner message={error} onClose={() => setError(null)} />
-    <div className="panel" style={{ padding: 19 }}>
-      <div className="panel-head"><div><p className="eyebrow">DETALLE</p><h2>Productos más vendidos</h2></div></div>
-      {topProducts.length === 0 ? <div className="empty-state"><p>Sin ventas en este período.</p></div> :
-      topProducts.map((d, i) => <div className="product-rank" key={d.name}><b>0{i+1}</b><div style={{ flex: 1 }}><strong>{d.name}</strong><span>{d.units} unidades</span></div><em>{fmtMoney(d.total)}</em></div>)}
-    </div>
-    </>}
-  </div>
-}
-
-function ReviewsView() {
-  const [reviews, setReviews] = useState<Review[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [filter, setFilter] = useState<'all' | ReviewStatus>('all')
-  const [responding, setResponding] = useState<Review | null>(null)
-
-  useEffect(() => subscribeReviews((items) => { setReviews(items); setLoading(false) }, setError), [])
-
-  const filtered = filter === 'all' ? reviews : reviews.filter((r) => r.status === filter)
-  const statusLabel: Record<ReviewStatus, string> = { pendiente: 'Pendiente', en_revision: 'En revisión', resuelto: 'Resuelto' }
-  const kindLabel: Record<ReviewKind, string> = { comentario: 'Comentario', sugerencia: 'Sugerencia', queja: 'Queja' }
-
-  return <div className="module-view">
-    <div className="module-toolbar">
-      <div className="summary-pills">
-        <button className={`filter-button ${filter === 'all' ? 'active' : ''}`} style={filter === 'all' ? { background: '#2a2d28', color: 'white', borderColor: '#2a2d28' } : {}} onClick={() => setFilter('all')}>Todas <b>{reviews.length}</b></button>
-        <button className={`filter-button ${filter === 'pendiente' ? 'active' : ''}`} style={filter === 'pendiente' ? { background: '#2a2d28', color: 'white', borderColor: '#2a2d28' } : {}} onClick={() => setFilter('pendiente')}>Pendientes <b>{reviews.filter((r) => r.status === 'pendiente').length}</b></button>
-        <button className={`filter-button ${filter === 'en_revision' ? 'active' : ''}`} style={filter === 'en_revision' ? { background: '#2a2d28', color: 'white', borderColor: '#2a2d28' } : {}} onClick={() => setFilter('en_revision')}>En revisión <b>{reviews.filter((r) => r.status === 'en_revision').length}</b></button>
-        <button className={`filter-button ${filter === 'resuelto' ? 'active' : ''}`} style={filter === 'resuelto' ? { background: '#2a2d28', color: 'white', borderColor: '#2a2d28' } : {}} onClick={() => setFilter('resuelto')}>Resueltas <b>{reviews.filter((r) => r.status === 'resuelto').length}</b></button>
-      </div>
-    </div>
-    <ErrorBanner message={error} onClose={() => setError(null)} />
-    {loading ? <div className="loading-state"><div className="login-spinner"/><p>Cargando reseñas…</p></div> :
-    <div className="table-card">
-      <div className="data-row data-head" style={{ gridTemplateColumns: '.7fr .6fr 2fr .8fr 1fr' }}><span>TIPO</span><span>MESA</span><span>MENSAJE</span><span>ESTADO</span><span>ACCIONES</span></div>
-      {filtered.length === 0 ? <div className="empty-state"><p>No hay reseñas {filter === 'all' ? '' : 'en este estado'}. Las que envíen los clientes aparecerán aquí en tiempo real.</p></div> :
-      filtered.map((r) => <div className="data-row" key={r.id} style={{ gridTemplateColumns: '.7fr .6fr 2fr .8fr 1fr' }}>
-        <span className="product-cell"><span><strong>{kindLabel[r.kind]}</strong><small>{'★'.repeat(r.rating)}</small></span></span>
-        <span>{r.tableNumber || '—'}</span>
-        <span><small style={{ display: 'block', whiteSpace: 'normal', lineHeight: 1.4 }}>"{r.message}"</small>{r.adminResponse && <small style={{ display: 'block', marginTop: 4, color: '#5f8b53' }}>Respuesta: {r.adminResponse}</small>}{r.solution && <small style={{ display: 'block', marginTop: 2, color: '#6187a9' }}>Solución: {r.solution}</small>}</span>
-        <span><span className={`status-badge ${r.status === 'resuelto' ? 'ready' : r.status === 'en_revision' ? 'prep' : 'busy'}`}><i/>{statusLabel[r.status]}</span></span>
-        <div className="row-actions">
-          <button className="secondary" style={{ padding: '6px 10px', fontSize: 9, borderRadius: 7, border: '1px solid #dbdad1', background: '#fff' }} onClick={() => setResponding(r)}>Gestionar</button>
-        </div>
-      </div>)}
-    </div>}
-    {responding && <ReviewManageForm review={responding} onClose={() => setResponding(null)} />}
-  </div>
-}
-
-function ReviewManageForm({ review, onClose }: { review: Review; onClose: () => void }) {
-  const [status, setStatus] = useState<ReviewStatus>(review.status)
-  const [adminResponse, setAdminResponse] = useState(review.adminResponse ?? '')
-  const [solution, setSolution] = useState(review.solution ?? '')
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const handleSave = async () => {
-    setSaving(true)
-    setError(null)
-    try {
-      await updateReview(review.id, { status, adminResponse: adminResponse.trim() || undefined, solution: solution.trim() || undefined })
-      onClose()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error al actualizar la reseña.')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return <div className="modal-backdrop" onClick={onClose}>
-    <div className="product-form-modal" onClick={(e) => e.stopPropagation()}>
-      <div className="form-modal-head"><h2>Gestionar reseña</h2><button className="modal-close" onClick={onClose}><Icon name="close" size={18}/></button></div>
-      <div className="form-modal-body">
-        <div className="login-error" style={{ background: '#f7f6f1', borderColor: '#e5e4dc', color: '#555' }}>
-          <strong style={{ display: 'block', marginBottom: 4 }}>{'★'.repeat(review.rating)} · Mesa {review.tableNumber || '—'}</strong>
-          "{review.message}"
-        </div>
-        <label className="form-field"><span>Estado del caso</span>
-          <select value={status} onChange={(e) => setStatus(e.target.value as ReviewStatus)}>
-            <option value="pendiente">Pendiente</option>
-            <option value="en_revision">En revisión</option>
-            <option value="resuelto">Resuelto</option>
-          </select>
-        </label>
-        <label className="form-field"><span>Respuesta del administrador</span><textarea value={adminResponse} onChange={(e) => setAdminResponse(e.target.value)} placeholder="Respuesta interna o nota del caso…"/></label>
-        <label className="form-field"><span>Solución aplicada</span><textarea value={solution} onChange={(e) => setSolution(e.target.value)} placeholder="Acción tomada para resolver el caso…"/></label>
-        {error && <div className="login-error">{error}</div>}
-      </div>
-      <div className="form-modal-foot">
-        <button className="secondary" onClick={onClose}>Cancelar</button>
-        <button className="primary" onClick={handleSave} disabled={saving}>{saving ? 'Guardando…' : 'Guardar'}</button>
-      </div>
-    </div>
-  </div>
-}
-
 function AdminApp({ role }: { role: Role }) {
   const [view, setView] = useState('dashboard')
   const current = adminNav.find((n) => n[0] === view)
@@ -941,307 +225,25 @@ function AdminApp({ role }: { role: Role }) {
       <div className="sidebar-bottom"><button><Icon name="settings" />Configuración</button><div className="help-card"><strong>Centro de ayuda</strong><span>¿Necesitas asistencia?</span><button>Contactar soporte</button></div></div>
     </aside>
     <main className="admin-main"><TopBar title={current?.[1] || 'Vista general'} subtitle={subtitle} />
-      <div className="admin-content">{view === 'dashboard' ? <AdminDashboard /> : view === 'products' ? <ProductsView /> : view === 'tables' ? <TablesView /> : view === 'expenses' ? <ExpensesView /> : view === 'employees' ? <EmployeesView /> : view === 'reports' ? <ReportsView /> : view === 'reviews' ? <ReviewsView /> : null}</div>
+      <div className="admin-content">
+        {view === 'dashboard' ? <AdminDashboard /> :
+        <Suspense fallback={<ModuleFallback />}>
+          {view === 'products' && <ProductsView />}
+          {view === 'tables' && <TablesView />}
+          {view === 'expenses' && <ExpensesView />}
+          {view === 'employees' && <EmployeesView />}
+          {view === 'reports' && <ReportsView />}
+          {view === 'reviews' && <ReviewsView />}
+        </Suspense>}
+      </div>
     </main>
     <LogoutButton role={role} />
   </div>
 }
 
-function KitchenApp({ role }: { role: Role }) {
-  const [orders, setOrders] = useState<Order[]>([])
-  const [tables, setTables] = useState<TableInfo[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [actionError, setActionError] = useState<string | null>(null)
-
-  useEffect(() => {
-    const unsubO = subscribeOrders((items) => { setOrders(items); setLoading(false) }, setError)
-    const unsubT = subscribeTables(setTables, setError)
-    return () => { unsubO(); unsubT() }
-  }, [])
-
-  const newOrders = orders.filter((o) => ['pending_review', 'accepted'].includes(o.status))
-  const prepOrders = orders.filter((o) => o.status === 'preparing')
-  const readyOrders = orders.filter((o) => o.status === 'ready')
-
-  const handleStatus = async (id: string, status: Order['status']) => {
-    setActionError(null)
-    try {
-      await updateOrderStatus(id, status)
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Error al actualizar el pedido.')
-    }
-  }
-
-  return <div className="ops-shell">
-    <header className="ops-header"><Logo /><div className="ops-title"><Icon name="chef" /><div><strong>Panel de cocina</strong><span>{orders.filter((o) => !['paid', 'cancelled', 'delivered'].includes(o.status)).length} pedidos activos</span></div></div><div className="ops-right"><div className="live"><i/> Sincronizado</div></div></header>
-    <main className="kitchen-main">
-      <ErrorBanner message={error || actionError} onClose={() => { setError(null); setActionError(null) }} />
-      <div className="kitchen-summary"><div><p className="eyebrow">COCINA EN VIVO</p><h1>Buen servicio, equipo.</h1></div></div>
-      {loading ? <div className="loading-state"><div className="login-spinner" /><p>Cargando pedidos…</p></div> :
-      <div className="kanban">{[
-        { title: 'Aceptados', items: newOrders, color: 'new', action: 'Comenzar a preparar', next: 'preparing' as const },
-        { title: 'En preparación', items: prepOrders, color: 'prep', action: 'Marcar como listo', next: 'ready' as const },
-        { title: 'Listos para entregar', items: readyOrders, color: 'ready', action: null, next: null },
-      ].map((col) => <section className={`kanban-col ${col.color}`} key={col.title}>
-        <div className="kanban-head"><div><i /><h2>{col.title}</h2><b>{col.items.length}</b></div></div>
-        <div className="order-stack">
-          {col.items.length === 0 ? <div className="empty-requests"><div><Icon name="check" /></div><p>Sin pedidos</p></div> :
-          col.items.map((o) => {
-            const table = tables.find((t) => t.id === o.tableId)
-            return <article className="order-card" key={o.id}>
-            <div className="order-top"><div><span>PEDIDO</span><strong>#{o.id.slice(-4)}</strong></div><span className="table-number">Mesa {table?.number ?? '?'}</span></div>
-            <div className="order-time"><Icon name="clock" size={15} /><span>{new Date(o.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</span></div>
-            <KitchenTimer order={o} />
-            <ul>{o.items.map((item, i) => <li key={i}><b>{item.quantity}×</b><span>{item.name}{item.note ? ` — ${item.note}` : ''}</span></li>)}</ul>
-            {o.notes && <div className="order-note"><strong>NOTA</strong><span>{o.notes}</span></div>}
-            {col.action && col.next
-              ? <button className="order-action" onClick={() => handleStatus(o.id, col.next)}>{col.action}<Icon name="arrow" /></button>
-              : <div className="order-note"><strong>EN MESA</strong><span>Esperando que el mesero lo entregue</span></div>}
-          </article>
-          })}
-        </div>
-      </section>)}</div>}
-    </main><LogoutButton role={role} />
-  </div>
-}
-
-function CashierApp({ role }: { role: Role }) {
-  const [orders, setOrders] = useState<Order[]>([])
-  const [tables, setTables] = useState<TableInfo[]>([])
-  const [payments, setPayments] = useState<Payment[]>([])
-  const [products, setProducts] = useState<MenuItem[]>([])
-  const [loading, setLoading] = useState(true)
-  const [actingId, setActingId] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [listenerError, setListenerError] = useState<string | null>(null)
-  const [paying, setPaying] = useState<Order | null>(null)
-  const [payMethod, setPayMethod] = useState<'cash' | 'yape' | 'other' | null>(null)
-  const [payRef, setPayRef] = useState('')
-
-  useEffect(() => {
-    const unsubO = subscribeOrders((items) => { setOrders(items); setLoading(false) }, setListenerError)
-    const unsubT = subscribeTables(setTables, setListenerError)
-    const unsubP = subscribePayments(setPayments, setListenerError)
-    const unsubPr = subscribeProducts(setProducts, setListenerError)
-    return () => { unsubO(); unsubT(); unsubP(); unsubPr() }
-  }, [])
-
-  // Los pedidos del cliente llegan sin precios (el cliente no envía
-  // precios). El importe real se calcula desde /products.
-  const priceMap = useMemo(() => new Map(products.map((p) => [p.id, p.price])), [products])
-  const orderTotal = (o: Order) => o.items.reduce((s, i) => s + (priceMap.get(i.productId) ?? 0) * i.quantity, 0)
-  const dueOrders = orders.filter((o) => ['delivered', 'pending_payment'].includes(o.status) && !payments.some((p) => p.orderId === o.id && p.status === 'paid'))
-  const today = startOfToday()
-  const todayPaid = payments.filter((p) => p.status === 'paid' && p.createdAt >= today)
-  const cashToday = todayPaid.filter((p) => p.method === 'cash').reduce((s, p) => s + p.amount, 0)
-  const yapeToday = todayPaid.filter((p) => p.method === 'yape').reduce((s, p) => s + p.amount, 0)
-
-  const handleVerify = async (paymentId: string, status: 'paid' | 'rejected') => {
-    setActingId(paymentId)
-    setError(null)
-    try {
-      await verifyPayment(paymentId, status)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error al actualizar el pago.')
-    } finally {
-      setActingId(null)
-    }
-  }
-
-  const handleCash = async (order: Order, method: 'cash' | 'yape' | 'other', reference: string) => {
-    setActingId(order.id)
-    setError(null)
-    try {
-      await registerCashPayment(order.id, method, reference.trim())
-      setPaying(null)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error al registrar el pago.')
-    } finally {
-      setActingId(null)
-    }
-  }
-
-  const pendingYape = payments.filter((p) => p.status === 'pending_verification' && p.method === 'yape')
-  const history = payments.filter((p) => p.status !== 'pending_verification').slice(0, 12)
-  const otherToday = todayPaid.filter((p) => p.method === 'other').reduce((s, p) => s + p.amount, 0)
-
-  return <div className="ops-shell cashier-shell">
-    <header className="ops-header"><Logo /><div className="ops-title"><Icon name="cash" /><div><strong>Panel de caja</strong><span>Turno de caja 01</span></div></div><div className="ops-right"><div className="live"><i /> En vivo</div><button className="icon-button"><Icon name="bell" />{pendingYape.length > 0 && <b>{pendingYape.length}</b>}</button></div></header>
-    <main className="cashier-main">
-      <ErrorBanner message={listenerError} onClose={() => setListenerError(null)} />
-      <section className="cash-summary" aria-label="Arqueo del turno">
-        <article className="cash-stat cash-stat-cash"><span>Efectivo</span><strong>{fmtMoney(cashToday)}</strong></article>
-        <article className="cash-stat cash-stat-yape"><span>Yape</span><strong>{fmtMoney(yapeToday)}</strong></article>
-        <article className="cash-stat cash-stat-other"><span>Otros</span><strong>{fmtMoney(otherToday)}</strong></article>
-        <article className="cash-stat grand"><span>Total cobrado hoy</span><strong>{fmtMoney(cashToday + yapeToday + otherToday)}</strong></article>
-      </section>
-      <p className="cash-note">Los totales se actualizan solos con cada cobro registrado.</p>
-
-      <section className="cash-section">
-        <div className="section-title"><div><p className="eyebrow">CUENTAS ABIERTAS</p><h1>Mesas por cobrar</h1></div><span className="live"><i /> {dueOrders.length} pendientes</span></div>
-        {loading ? <div className="loading-state"><div className="login-spinner" /><p>Cargando cuentas…</p></div> :
-        dueOrders.length === 0 ? <div className="empty-requests"><div><Icon name="check" /></div><h3>Todas las cuentas están al día</h3><p>Los pedidos pendientes de pago aparecerán aquí en tiempo real.</p></div> :
-        dueOrders.map((o) => {
-          const table = tables.find((t) => t.id === o.tableId)
-          const total = orderTotal(o)
-          return <article className="cash-card" key={o.id}>
-            <div className="cash-card-num">{table?.number ?? '?'}</div>
-            <div className="cash-card-info">
-              <strong>Pedido #{o.id.slice(-4)} · Mesa {table?.number ?? '?'}</strong>
-              <small>{o.items.reduce((s, i) => s + i.quantity, 0)} productos · {new Date(o.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</small>
-              <ul className="cash-order-items">{o.items.map((item, i) => <li key={i}><b>{item.quantity}×</b> {item.name}</li>)}</ul>
-            </div>
-            <div className="cash-card-right">
-              <span className="cash-card-amount">{total > 0 ? fmtMoney(total) : 'Al cobrar'}</span>
-              <button className="cash-table-pay" disabled={actingId === o.id} onClick={() => { setPaying(o); setPayMethod(null); setPayRef('') }}>
-                {actingId === o.id ? '…' : 'Cobrar'}
-              </button>
-            </div>
-          </article>
-        })}
-      </section>
-
-      <section className="cash-section">
-        <div className="section-title"><div><p className="eyebrow">POR VERIFICAR</p><h1>Comprobantes Yape</h1></div><span className="live"><i /> {pendingYape.length} pendientes</span></div>
-        {pendingYape.length === 0 ? <div className="empty-state"><p>No hay comprobantes pendientes.</p></div> :
-        pendingYape.map((p) => {
-          const order = orders.find((o) => o.id === p.orderId)
-          const table = tables.find((t) => t.id === order?.tableId)
-          return <article className="cash-card" key={p.id}>
-            <div className="cash-card-num yape">Y</div>
-            <div className="cash-card-info">
-              <strong>Mesa {table?.number ?? '?'}</strong>
-              <small>{p.reference || 'Sin número de operación'} · {new Date(p.createdAt).toLocaleString('es-PE', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</small>
-            </div>
-            <div className="cash-card-right">
-              <span className="cash-card-amount">{fmtMoney(p.amount)}</span>
-              <div className="row-actions">
-                <button className="confirm-yes" disabled={actingId === p.id} onClick={() => handleVerify(p.id, 'paid')}>Aprobar</button>
-                <button className="confirm-no" disabled={actingId === p.id} onClick={() => handleVerify(p.id, 'rejected')}>Rechazar</button>
-              </div>
-            </div>
-          </article>
-        })}
-      </section>
-
-      <section className="cash-section">
-        <div className="section-title"><div><p className="eyebrow">HISTORIAL</p><h1>Últimos pagos procesados</h1></div></div>
-        {history.length === 0 ? <div className="empty-state"><p>Sin pagos procesados todavía.</p></div> :
-        history.map((p) => {
-          const order = orders.find((o) => o.id === p.orderId)
-          const table = tables.find((t) => t.id === order?.tableId)
-          return <div className={`cash-history-row ${p.status !== 'paid' ? 'rejected' : ''}`} key={p.id}>
-            <span className={`method-chip ${p.method}`}>{p.method === 'cash' ? 'Efectivo' : p.method === 'yape' ? 'Yape' : 'Otro'}</span>
-            <div className="cash-card-info">
-              <strong>Mesa {table?.number ?? '—'}</strong>
-              <small>{p.reference || '—'} · {new Date(p.createdAt).toLocaleString('es-PE', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</small>
-            </div>
-            <span className="cash-card-amount">{fmtMoney(p.amount)}</span>
-            <span className={`pay-state ${p.status === 'paid' ? 'ok' : 'bad'}`}>{p.status === 'paid' ? 'Pagado' : 'Rechazado'}</span>
-          </div>
-        })}
-      </section>
-
-      {error && <ErrorBanner message={error} onClose={() => setError(null)} />}
-    </main>
-    {paying && <div className="modal-backdrop" onClick={() => actingId !== paying.id && setPaying(null)}>
-      <div className="attention-modal" onClick={(e) => e.stopPropagation()}>
-        {!payMethod ? <>
-          <div className="attention-heading"><div className="attention-icon"><Icon name="cash" /></div><div><span>MESA {tables.find((t) => t.id === paying.tableId)?.number ?? '?'}</span><h2>¿Con qué pagaron?</h2></div><button onClick={() => setPaying(null)}>×</button></div>
-          <p className="attention-intro">Total a cobrar: <strong>{fmtMoney(orderTotal(paying))}</strong></p>
-          <button className="client-pay" onClick={() => setPayMethod('cash')}><Icon name="cash" /><div><strong>Efectivo</strong><span>Recibes el dinero directamente en caja</span></div><Icon name="arrow" /></button>
-          <button className="client-pay" onClick={() => setPayMethod('yape')}><b className="yape-dot">Y</b><div><strong>Yape</strong><span>Ya te enviaron el comprobante o lo pagará ahora</span></div><Icon name="arrow" /></button>
-          <button className="client-pay" onClick={() => setPayMethod('other')}><Icon name="wallet" /><div><strong>Otros</strong><span>Plin, tarjeta u otro método</span></div><Icon name="arrow" /></button>
-        </> : <>
-          <div className="attention-heading"><div className="attention-icon"><Icon name="check" /></div><div><span>CONFIRMAR COBRO</span><h2>{payMethod === 'cash' ? 'Pago en efectivo' : payMethod === 'yape' ? 'Pago con Yape' : 'Otro método'}</h2></div><button onClick={() => setPayMethod(null)}>×</button></div>
-          <p className="attention-intro">Se registrará un cobro de <strong>{fmtMoney(orderTotal(paying))}</strong> como pagado.</p>
-          {payMethod !== 'cash' && <label className="form-label">{payMethod === 'yape' ? 'Número de operación Yape (opcional)' : 'Referencia (opcional)'}<input className="attention-input" value={payRef} onChange={(e) => setPayRef(e.target.value)} placeholder={payMethod === 'yape' ? 'Ej. 123456789' : 'Ej. Plin, tarjeta…'} /></label>}
-          <button className="attention-submit" disabled={actingId === paying.id} onClick={() => handleCash(paying, payMethod, payRef)}>
-            {actingId === paying.id ? 'Registrando…' : 'Confirmar cobro'}
-          </button>
-        </>}
-      </div>
-    </div>}
-    <LogoutButton role={role} />
-  </div>
-}
-
-function WaiterApp({ role }: { role: Role }) {
-  const [requests, setRequests] = useState<ServiceRequest[]>([])
-  const [orders, setOrders] = useState<Order[]>([])
-  const [tables, setTables] = useState<TableInfo[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-  const [actionError, setActionError] = useState<string | null>(null)
-
-  useEffect(() => {
-    const unsubR = subscribeServiceRequests((items) => { setRequests(items); setLoading(false) }, setError)
-    const unsubO = subscribeOrders(setOrders, setError)
-    const unsubT = subscribeTables(setTables, setError)
-    return () => { unsubR(); unsubO(); unsubT() }
-  }, [])
-
-  const active = requests.filter((r) => r.status !== 'done')
-  const completed = requests.filter((r) => r.status === 'done')
-  const readyOrders = orders.filter((o) => o.status === 'ready')
-  const activeOrders = orders.filter((o) => !['paid', 'cancelled', 'delivered'].includes(o.status))
-
-  const handleDeliver = async (orderId: string) => {
-    setActionError(null)
-    try {
-      await updateOrderStatus(orderId, 'delivered')
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Error al marcar la entrega.')
-    }
-  }
-
-  const handleRequest = async (id: string, status: ServiceRequest['status']) => {
-    setActionError(null)
-    try {
-      await updateServiceRequestStatus(id, status)
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Error al actualizar la solicitud.')
-    }
-  }
-
-  return <div className="ops-shell waiter-shell">
-    <header className="ops-header"><Logo /><div className="ops-title"><Icon name="bell" /><div><strong>Atención de mesas</strong><span>Panel exclusivo para mozos · Salón principal</span></div></div><div className="ops-right"><div className="live"><i /> Solicitudes en vivo</div><button className="icon-button"><Icon name="bell" />{active.length + readyOrders.length > 0 && <b>{active.length + readyOrders.length}</b>}</button></div></header>
-    <main className="waiter-main">
-      <ErrorBanner message={error || actionError} onClose={() => { setError(null); setActionError(null) }} />
-      <section className="waiter-heading"><div><p className="eyebrow">SERVICIO EN SALÓN</p><h1>Peticiones de clientes</h1><p>Recibe y atiende las solicitudes enviadas desde cada mesa.</p></div>
-        <div className="waiter-stats"><article><span>PENDIENTES</span><strong>{requests.filter((r) => r.status === 'pending').length}</strong></article><article><span>EN CAMINO</span><strong>{requests.filter((r) => r.status === 'attending').length}</strong></article><article><span>PEDIDOS LISTOS</span><strong>{readyOrders.length}</strong></article></div>
-      </section>
-      {readyOrders.length > 0 && <section className="request-feed" style={{ marginBottom: 15 }}>
-        <div className="feed-head"><div><i style={{ background: '#61905c' }} /><h2>Listos para entregar</h2><b>{readyOrders.length}</b></div><span>Cocina terminó estos pedidos</span></div>
-        {readyOrders.map((o) => {
-          const table = tables.find((t) => t.id === o.tableId)
-          return <article className="service-request" key={o.id} style={{ background: '#f2f8f0' }}>
-            <div className="request-table" style={{ background: '#587c53' }}><span>MESA</span><strong>{table?.number ?? '?'}</strong></div>
-            <div className="request-detail"><div><span className="request-state" style={{ background: '#e1efe2', color: '#4d8252' }}><i />Pedido listo</span><time><Icon name="clock" size={13} />{new Date(o.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</time></div><h3>#{o.id.slice(-4)} · Mesa {table?.number ?? '?'}</h3>
-            <ul className="request-items">{o.items.map((item, i) => <li key={i}><b>{item.quantity}×</b> {item.name}{item.note ? ` — ${item.note}` : ''}</li>)}</ul>
-            {o.notes && <p>"{o.notes}"</p>}</div>
-            <div className="request-actions"><button className="complete-request" onClick={() => handleDeliver(o.id)}><Icon name="check" /> Marcar entregado</button></div>
-          </article>
-        })}
-      </section>}
-      <div className="waiter-layout"><section className="request-feed"><div className="feed-head"><div><i /><h2>Solicitudes activas</h2><b>{active.length}</b></div><span>Actualizado ahora</span></div>
-        {loading ? <div className="loading-state"><div className="login-spinner" /><p>Cargando…</p></div> :
-        active.length === 0 ? <div className="empty-requests"><div><Icon name="check" /></div><h3>Todo está atendido</h3><p>Las nuevas solicitudes aparecerán aquí en tiempo real.</p></div> :
-        active.map((item) => <article className={`service-request ${item.status}`} key={item.id}>
-          <div className="request-table"><span>MESA</span><strong>{item.tableNumber}</strong></div>
-          <div className="request-detail"><div><span className={`request-state ${item.status}`}><i />{item.status === 'pending' ? 'Nueva solicitud' : 'Mozo en camino'}</span><time><Icon name="clock" size={13} />{new Date(item.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</time></div><h3>Mesa {item.tableNumber} necesita {item.request.toLowerCase()}</h3>{item.comment && <p>"{item.comment}"</p>}</div>
-          <div className="request-actions">{item.status === 'pending' ? <button onClick={() => handleRequest(item.id, 'attending')}>Voy a atender <Icon name="arrow" /></button> : <><button className="complete-request" onClick={() => handleRequest(item.id, 'done')}><Icon name="check" /> Marcar atendida</button></>}</div>
-        </article>)}
-      </section>
-      <aside className="waiter-side">
-        <div className="recent-card"><div><h2>Atendidas recientemente</h2><Icon name="check" /></div>{completed.slice(0, 3).map((item) => <p key={item.id}><span><strong>Mesa {item.tableNumber} · {item.request}</strong><small>{new Date(item.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</small></span><i><Icon name="check" size={12} /></i></p>)}</div>
-        <div className="service-tip"><Icon name="bell" /><div><strong>Pedidos activos</strong><p>{activeOrders.length} pedidos en curso. Los listos de cocina aparecen arriba para entregar de inmediato.</p></div></div>
-      </aside>
-      </div>
-    </main><LogoutButton role={role} />
-  </div>
-}
+const KitchenApp = lazy(() => import('./staff/KitchenApp').then((m) => ({ default: m.KitchenApp })))
+const CashierApp = lazy(() => import('./staff/CashierApp').then((m) => ({ default: m.CashierApp })))
+const WaiterApp = lazy(() => import('./staff/WaiterApp').then((m) => ({ default: m.WaiterApp })))
 
 function ConfigErrorScreen({ message }: { message: string }) {
   return <div className="login-screen"><div className="login-card"><div className="login-brand"><div className="logo-mark">S</div><div><strong>Salvia</strong><span>RESTAURANT OS</span></div></div>
@@ -1265,14 +267,14 @@ export default function App() {
   const panel = user.activePanel
 
   if (role === 'owner') {
-    if (panel === 'kitchen') return <KitchenApp role={role} />
-    if (panel === 'cashier') return <CashierApp role={role} />
-    if (panel === 'waiter') return <WaiterApp role={role} />
+    if (panel === 'kitchen') return <Suspense fallback={<LoadingScreen />}><KitchenApp role={role} /></Suspense>
+    if (panel === 'cashier') return <Suspense fallback={<LoadingScreen />}><CashierApp role={role} /></Suspense>
+    if (panel === 'waiter') return <Suspense fallback={<LoadingScreen />}><WaiterApp role={role} /></Suspense>
     return <AdminApp role={role} />
   }
 
-  if (role === 'kitchen') return <KitchenApp role={role} />
-  if (role === 'cashier') return <CashierApp role={role} />
-  if (role === 'waiter') return <WaiterApp role={role} />
+  if (role === 'kitchen') return <Suspense fallback={<LoadingScreen />}><KitchenApp role={role} /></Suspense>
+  if (role === 'cashier') return <Suspense fallback={<LoadingScreen />}><CashierApp role={role} /></Suspense>
+  if (role === 'waiter') return <Suspense fallback={<LoadingScreen />}><WaiterApp role={role} /></Suspense>
   return <AdminApp role={role} />
 }

@@ -23,6 +23,7 @@ import type {
   Expense, Review, AttendanceRecord, Employee, ExpenseCategory, ReviewKind, ReviewStatus,
 } from '../types'
 import { newTableToken } from '../types'
+import { startOfToday } from '../staff/shared'
 
 // La app solo monta las vistas de datos cuando firebaseInitError es null,
 // por lo que estas instancias existen en todos los flujos que llegan aquí.
@@ -265,6 +266,25 @@ export function subscribeOrders(onData: (orders: Order[]) => void, onError?: (ms
     },
     (err) => {
       console.error('[orders] listener error:', err)
+      onError?.('No se pudieron cargar los pedidos. ' + (err.code === 'permission-denied' ? 'Permisos insuficientes.' : 'Sin conexión.'))
+    })
+}
+
+/**
+ * Listener de pedidos filtrado por estados (consulta 'in' de un solo
+ * campo, sin índice compuesto). Cocina y mesero solo muestran estos
+ * estados, así que no se descarga el histórico pagado/cancelado.
+ */
+export function subscribeActiveOrders(statuses: Order['status'][], onData: (orders: Order[]) => void, onError?: (msg: string) => void): Unsubscribe {
+  const q = query(collection(db, 'orders'), where('status', 'in', statuses))
+  return onSnapshot(q,
+    (snap) => {
+      const orders = mapSnapshot(snap, orderFromDoc)
+      orders.sort((a, b) => b.createdAt - a.createdAt)
+      onData(orders)
+    },
+    (err) => {
+      console.error('[orders:active] listener error:', err)
       onError?.('No se pudieron cargar los pedidos. ' + (err.code === 'permission-denied' ? 'Permisos insuficientes.' : 'Sin conexión.'))
     })
 }
@@ -533,6 +553,65 @@ export async function verifyPayment(id: string, status: 'paid' | 'rejected'): Pr
     throw paymentError(err)
   }
 }
+/**
+ * Pagos para caja: pendientes de verificación en tiempo real más los
+ * pagados del día (arqueo e historial). El histórico anterior sigue
+ * disponible en reportes; aquí no se descarga en cada apertura.
+ */
+export function subscribeRecentPayments(onData: (payments: Payment[]) => void, onError?: (msg: string) => void): Unsubscribe {
+  const statuses = ['pending', 'pending_verification', 'paid', 'rejected'] as const
+  const q = query(collection(db, 'payments'), where('status', 'in', [...statuses]))
+  return onSnapshot(q,
+    (snap) => {
+      const today = startOfToday()
+      // Pendientes siempre; los cerrados solo si son de hoy (arqueo).
+      const payments: Payment[] = mapSnapshot(snap, paymentFromDoc)
+        .filter((p) => p.status !== 'paid' && p.status !== 'rejected' || p.createdAt >= today)
+      payments.sort((a, b) => b.createdAt - a.createdAt)
+      onData(payments)
+    },
+    (err) => {
+      console.error('[payments:recent] listener error:', err)
+      onError?.('No se pudieron cargar los pagos. ' + (err.code === 'permission-denied' ? 'Permisos insuficientes.' : 'Sin conexión.'))
+    })
+}
+
+function paymentFromDoc(d: { id: string; data(): Record<string, unknown> }): Payment {
+  const data = d.data()
+  return {
+    id: d.id,
+    orderId: data.orderId ?? '',
+    clientId: data.clientId ?? '',
+    amount: data.amount ?? 0,
+    method: data.method ?? 'cash',
+    status: data.status ?? 'pending_verification',
+    reference: data.reference ?? '',
+    proofUrl: data.proofUrl ?? null,
+    verifiedBy: data.verifiedBy ?? null,
+    verifiedAt: data.verifiedAt?.toMillis?.() ?? null,
+    createdAt: data.createdAt?.toMillis?.() ?? 0,
+  }
+}
+
+/**
+ * Pedidos para caja: todo lo que pueda estar por cobrar (no pagado,
+ * no cancelado) más los pagados de hoy, sin descargar el histórico.
+ */
+export function subscribeRecentOrders(onData: (orders: Order[]) => void, onError?: (msg: string) => void): Unsubscribe {
+  const statuses: Order['status'][] = ['pending_review', 'accepted', 'preparing', 'ready', 'delivered', 'pending_payment']
+  const q = query(collection(db, 'orders'), where('status', 'in', statuses))
+  return onSnapshot(q,
+    (snap) => {
+      const orders = mapSnapshot(snap, orderFromDoc)
+      orders.sort((a, b) => b.createdAt - a.createdAt)
+      onData(orders)
+    },
+    (err) => {
+      console.error('[orders:recent] listener error:', err)
+      onError?.('No se pudieron cargar los pedidos. ' + (err.code === 'permission-denied' ? 'Permisos insuficientes.' : 'Sin conexión.'))
+    })
+}
+
 // ------------------------------------------------------------------
 // GASTOS E INSUMOS
 // ------------------------------------------------------------------
@@ -737,6 +816,91 @@ export function subscribeAttendance(onData: (records: AttendanceRecord[]) => voi
       console.error('[attendance] listener error:', err)
       onError?.('No se pudo cargar la asistencia.')
     })
+}
+
+// ------------------------------------------------------------------
+// LECTURAS ÚNICAS (para resúmenes que no requieren tiempo real)
+// ------------------------------------------------------------------
+
+function singleRead<T>(
+  label: string,
+  source: () => Promise<{ docs: { id: string; data(): Record<string, unknown> }[] }>,
+  map: (d: { id: string; data(): Record<string, unknown> }) => T,
+  onData: (items: T[]) => void,
+  onError?: (msg: string) => void,
+): () => void {
+  source()
+    .then((snap) => onData(mapSnapshot(snap, map)))
+    .catch((err) => {
+      console.error(`[${label}] read error:`, err)
+      onError?.(`No se pudieron cargar ${label}.`)
+    })
+  return () => {}
+}
+
+export function fetchExpensesOnce(onData: (items: Expense[]) => void, onError?: (msg: string) => void): () => void {
+  return singleRead('gastos', () => getDocs(collection(db, 'expenses')), (d) => {
+    const data = d.data()
+    return {
+      id: d.id,
+      date: data.date ?? '',
+      description: data.description ?? '',
+      supplier: data.supplier ?? '',
+      ingredient: data.ingredient ?? '',
+      quantity: data.quantity ?? '',
+      unitCost: data.unitCost ?? 0,
+      total: data.total ?? 0,
+      category: data.category ?? 'otros',
+      createdAt: data.createdAt?.toMillis?.() ?? 0,
+    }
+  }, (items) => onData(items.sort((a, b) => b.createdAt - a.createdAt)), onError)
+}
+
+export function fetchReviewsOnce(onData: (items: Review[]) => void, onError?: (msg: string) => void): () => void {
+  return singleRead('reseñas', () => getDocs(collection(db, 'reviews')), (d) => {
+    const data = d.data()
+    return {
+      id: d.id,
+      clientId: data.clientId ?? '',
+      tableNumber: data.tableNumber ?? '',
+      kind: data.kind ?? 'comentario',
+      rating: data.rating ?? 0,
+      message: data.message ?? '',
+      status: data.status ?? 'pendiente',
+      adminResponse: data.adminResponse ?? null,
+      solution: data.solution ?? null,
+      createdAt: data.createdAt?.toMillis?.() ?? 0,
+      updatedAt: data.updatedAt?.toMillis?.() ?? null,
+    }
+  }, (items) => onData(items.sort((a, b) => b.createdAt - a.createdAt)), onError)
+}
+
+export function fetchAttendanceOnce(onData: (items: AttendanceRecord[]) => void, onError?: (msg: string) => void): () => void {
+  return singleRead('asistencia', () => getDocs(collection(db, 'attendance')), (d) => {
+    const data = d.data()
+    return {
+      id: d.id,
+      employeeId: data.employeeId ?? '',
+      employeeName: data.employeeName ?? '',
+      date: data.date ?? '',
+      checkInAt: data.checkInAt?.toMillis?.() ?? 0,
+      checkOutAt: data.checkOutAt?.toMillis?.() ?? null,
+    }
+  }, (items) => onData(items.sort((a, b) => b.checkInAt - a.checkInAt)), onError)
+}
+
+export function fetchEmployeesOnce(onData: (items: Employee[]) => void, onError?: (msg: string) => void): () => void {
+  return singleRead('equipo', () => getDocs(collection(db, 'employees')), (d) => {
+    const data = d.data()
+    return {
+      uid: d.id,
+      email: data.email ?? '',
+      fullName: data.fullName ?? '',
+      role: data.role ?? 'waiter',
+      status: data.status ?? 'inactive',
+      createdAt: data.createdAt?.toMillis?.() ?? 0,
+    }
+  }, (items) => onData(items.sort((a, b) => a.fullName.localeCompare(b.fullName))), onError)
 }
 
 export { increment }
