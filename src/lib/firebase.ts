@@ -1,6 +1,6 @@
 import { initializeApp, type FirebaseApp } from 'firebase/app'
 import { getAuth, type Auth } from 'firebase/auth'
-import { getFirestore, initializeFirestore, type Firestore } from 'firebase/firestore'
+import { getFirestore, type Firestore } from 'firebase/firestore'
 import { getStorage, type FirebaseStorage } from 'firebase/storage'
 
 const firebaseConfig = {
@@ -33,11 +33,7 @@ if (!firebaseInitError) {
   try {
     app = initializeApp(firebaseConfig)
     auth = getAuth(app)
-    // Detección automática de long polling: en varias redes móviles el
-    // canal por defecto queda bloqueado y la primera carga tardaba cerca
-    // de un minuto en negociar. Con la detección activa cae al canal
-    // alterno en segundos, sin tocar las redes que sí funcionan.
-    db = initializeFirestore(app, { experimentalAutoDetectLongPolling: true })
+    db = getFirestore(app)
     storage = getStorage(app)
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
