@@ -11,7 +11,7 @@ import {
   subscribeProducts, subscribeCategories,
   subscribeTables, subscribeOrders, subscribeServiceRequests,
   createProduct, updateProduct, deleteProduct, createCategory, deleteCategory,
-  createTable, deleteTable, ensureTableToken,
+  createTable, deleteTable, ensureTableToken, regenerateTableToken,
   updateOrderStatus, updateServiceRequestStatus,
   subscribePayments, verifyPayment, registerCashPayment,
   subscribeExpenses, createExpense, deleteExpense,
@@ -435,8 +435,18 @@ function TablesView() {
   }, [tables])
 
   const tableLink = (t: TableInfo): string => {
-    const origin = window.location.origin
-    return `${origin}/mesa?mesa=${t.token}`
+    const baseUrl = import.meta.env.VITE_PUBLIC_APP_URL?.replace(/\/+$/, '') || 'https://restaurante-00-bdni.vercel.app'
+    return `${baseUrl}/mesa?mesa=${t.token}`
+  }
+
+  const handleRegenerate = async (t: TableInfo) => {
+    if (!confirm(`¿Regenerar el QR de la mesa ${t.number}? Los enlaces y códigos ya impresos dejarán de funcionar.`)) return
+    try {
+      await regenerateTableToken(t.id)
+      alert(`QR de la mesa ${t.number} regenerado. Vuelve a descargar e imprimir el código.`)
+    } catch {
+      alert('No se pudo regenerar el QR de la mesa.')
+    }
   }
 
   const copyLink = async (t: TableInfo) => {
@@ -474,6 +484,9 @@ function TablesView() {
           <Icon name="arrow" size={12}/> Copiar enlace
         </button>
       </div>
+      <button className="secondary" style={{ width: '100%', padding: '6px 8px', fontSize: 10, borderRadius: 7, border: '1px solid #dbdad1', background: '#fff', marginTop: 6 }} onClick={() => void handleRegenerate(t)}>
+        <Icon name="settings" size={12}/> Regenerar QR
+      </button>
     </article>)}</div>}
     {qrTable && <QrModal table={qrTable} link={tableLink(qrTable)} onClose={() => setQrTable(null)} />}
     {showForm && <div className="modal-backdrop" onClick={() => setShowForm(false)}>

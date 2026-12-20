@@ -237,6 +237,13 @@ export async function ensureTableToken(id: string, current: string): Promise<str
   return token
 }
 
+/** Reemplaza el token de una mesa: invalida los QR ya impresos. */
+export async function regenerateTableToken(id: string): Promise<string> {
+  const token = newTableToken()
+  await updateDoc(doc(db, 'tables', id), { token })
+  return token
+}
+
 export async function updateTableStatus(id: string, status: TableInfo['status']): Promise<void> {
   await updateDoc(doc(db, 'tables', id), { status })
 }
