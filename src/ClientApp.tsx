@@ -6,9 +6,11 @@ import { useAuth } from './lib/auth'
 import { firebaseInitError } from './lib/firebase'
 import type { Role, MenuItem, Category, TableInfo, Order, ServiceRequest, OrderItem, ReviewKind } from './types'
 import {
-  subscribeAvailableProducts, subscribeTables, subscribeClientOrders, subscribeServiceRequests,
-  createOrder, createServiceRequest, createReview, ensureTableToken,
+  subscribeClientOrders, subscribeServiceRequests,
+  createOrder, createServiceRequest, createReview,
 } from './lib/firestore'
+import { useFeed } from './lib/liveStore'
+import { Toast, useToast } from './components/Toast'
 import {
   loadTableSession, saveTableSession, clearTableSession, readQrToken,
   loadCartDraft, saveCartDraft,
@@ -201,12 +203,20 @@ function ClientLoadingScreen() {
   )
 }
 
+// Muestra el número de mesa siempre con dos dígitos (MESA 01).
+export function formatTableNumber(n: string): string {
+  return /^\d+$/.test(n) ? n.padStart(2, '0') : n
+}
+
 export function ClientApp({ role }: { role: Role }) {
   const [tab, setTab] = useState<'menu' | 'orders' | 'review'>('menu')
-  const [products, setProducts] = useState<MenuItem[]>([])
-  const [tables, setTables] = useState<TableInfo[]>([])
+  // Carta y mesas vienen de la fuente única en vivo (un onSnapshot por
+  // colección): maneja error y vacío sin dejar el menú en "Cargando…".
+  const productsFeed = useFeed('products')
+  const tablesFeed = useFeed('tables')
+  const products = productsFeed.data
+  const tables = tablesFeed.data
   const [orders, setOrders] = useState<Order[]>([])
-  const [loading, setLoading] = useState(true)
   const [selectedTable, setSelectedTable] = useState<string>('')
   const [cart, setCart] = useState<OrderItem[]>(() => loadCartDraft())
   const sessionRestored = useRef(false)
@@ -221,6 +231,7 @@ export function ClientApp({ role }: { role: Role }) {
   const [orderNote, setOrderNote] = useState('')
   const [sendingOrder, setSendingOrder] = useState(false)
   const [orderError, setOrderError] = useState<string | null>(null)
+  const { message: toastMsg, showToast } = useToast()
   // Reseña
   const [rating, setRating] = useState(0)
   const [reviewKind, setReviewKind] = useState<ReviewKind>('comentario')
@@ -232,10 +243,8 @@ export function ClientApp({ role }: { role: Role }) {
   const [myRequests, setMyRequests] = useState<ServiceRequest[]>([])
 
   useEffect(() => {
-    const unsubP = subscribeAvailableProducts((items) => { setProducts(items); setLoading(false) }, setOrderError)
-    const unsubT = subscribeTables((t) => setTables(t))
     const unsubO = subscribeClientOrders((o) => setOrders(o))
-    return () => { unsubP(); unsubT(); unsubO() }
+    return () => { unsubO() }
   }, [])
 
   const { user } = useAuth()
@@ -273,9 +282,10 @@ export function ClientApp({ role }: { role: Role }) {
   }, [orders, selectedTable])
 
   // Restaurar la mesa: primero el enlace QR (?mesa=<token>), luego la
-  // sesión guardada en este navegador.
+  // sesión guardada en este navegador. La sesión en localStorage NO se
+  // guarda al escanear: se persiste recién con el primer pedido enviado.
   useEffect(() => {
-    if (sessionRestored.current || tables.length === 0) return
+    if (sessionRestored.current || tablesFeed.loading) return
     sessionRestored.current = true
 
     const qrToken = readQrToken()
@@ -283,7 +293,6 @@ export function ClientApp({ role }: { role: Role }) {
       const match = tables.find((t) => t.token === qrToken)
       if (match) {
         setSelectedTable(match.id)
-        saveTableSession(match.id, match.number)
         return
       }
       // Token desconocido: seguimos el flujo normal en lugar de bloquear.
@@ -293,11 +302,10 @@ export function ClientApp({ role }: { role: Role }) {
     if (saved && tables.some((t) => t.id === saved.tableId)) {
       setSelectedTable(saved.tableId)
     }
-  }, [tables])
+  }, [tables, tablesFeed.loading])
 
   const selectTable = (table: TableInfo) => {
     setSelectedTable(table.id)
-    saveTableSession(table.id, table.number)
   }
 
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0)
@@ -334,6 +342,10 @@ export function ClientApp({ role }: { role: Role }) {
     setOrderError(null)
     try {
       await createOrder(selectedTable, cart, orderNote.trim())
+      // Primer pedido confirmado: recién aquí persistimos la sesión de
+      // la mesa en este navegador.
+      const table = tables.find((t) => t.id === selectedTable)
+      if (table) saveTableSession(table.id, table.number)
       setCart([])
       setOrderNote('')
       setSent(false)
@@ -354,7 +366,7 @@ export function ClientApp({ role }: { role: Role }) {
       setAttentionText('')
       setAttentionSent(true)
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Error al enviar la solicitud.')
+      showToast(err instanceof Error ? err.message : 'Error al enviar la solicitud.')
     }
   }
 
@@ -380,6 +392,7 @@ export function ClientApp({ role }: { role: Role }) {
   }
 
   const filteredProducts = products.filter((p) => {
+    if (!p.isAvailable) return false
     const matchesSearch = !search || p.name.toLowerCase().includes(search.toLowerCase())
     const matchesCat = activeCat === 'all' || p.category === activeCat
     return matchesSearch && matchesCat
@@ -387,6 +400,8 @@ export function ClientApp({ role }: { role: Role }) {
 
   const categories = [...new Set(products.map((p) => p.category))].filter(Boolean)
   const selectedTableNumber = tables.find((t) => t.id === selectedTable)?.number ?? '?'
+  const menuError = productsFeed.error
+  const menuLoading = productsFeed.loading
 
   if (!selectedTable && tables.length > 0) {
     return <div className="client-bg"><div className="phone-app">
@@ -406,17 +421,18 @@ export function ClientApp({ role }: { role: Role }) {
   }
 
   return <div className="client-bg"><div className="phone-app">
-    <header className="client-header"><Logo /><button className="client-table"><span>MESA</span><strong>{selectedTableNumber}</strong></button></header>
+    <header className="client-header"><Logo /><button className="client-table"><span>MESA</span><strong>{formatTableNumber(selectedTableNumber)}</strong></button></header>
     <div className="welcome"><div><p>Buenas,</p><h1>¿Qué se te antoja hoy?</h1></div><button aria-label="Solicitar atención" onClick={() => { setAttention(true); setAttentionSent(false) }} className="icon-button attention-bell"><Icon name="bell" /><span>Atención</span></button></div>
     {orderError && <div style={{ padding: '0 19px 10px' }}><ErrorBanner message={orderError} onClose={() => setOrderError(null)} /></div>}
     {tab === 'menu' && <>
       <div className="client-search"><Icon name="search" /><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Buscar en la carta…" /></div>
       <div className="food-tabs"><button className={activeCat === 'all' ? 'active' : ''} onClick={() => setActiveCat('all')}>Todo</button>{categories.map((c) => <button key={c} className={activeCat === c ? 'active' : ''} onClick={() => setActiveCat(c)}>{c}</button>)}</div>
-      {loading ? <div className="loading-state"><div className="login-spinner" /><p>Cargando menú…</p></div> :
+      {menuLoading ? <div className="loading-state"><div className="login-spinner" /><p>Cargando menú…</p></div> :
+      menuError ? <div className="client-page"><p className="page-intro">No pudimos cargar la carta: {menuError}</p></div> :
       filteredProducts.length === 0 ? <div className="client-page"><p className="page-intro">No hay productos disponibles en este momento.</p></div> :
       <div className="client-products">{filteredProducts.map((d) => <article onClick={() => setDetail(d)} key={d.id}><img src={d.imageUrl || '/assets/chaufa.png'} /><h3>{d.name}</h3><p>{d.description}</p><div><strong>S/ {d.price.toFixed(2)}</strong><button onClick={(e) => { e.stopPropagation(); addToCart(d) }}><Icon name="plus" /></button></div></article>)}</div>}
     </>}
-    {tab === 'orders' && <div className="client-page"><p className="eyebrow">MESA {selectedTableNumber}</p><h1>Mis pedidos</h1>
+    {tab === 'orders' && <div className="client-page"><p className="eyebrow">MESA {formatTableNumber(selectedTableNumber)}</p><h1>Mis pedidos</h1>
       {orders.length === 0 ? <div className="empty-requests"><div><Icon name="bag" /></div><h3>Aún no tienes pedidos</h3><p>Cuando envíes un pedido, podrás seguir su estado aquí.</p></div> :
       orders.map((o) => <div className="client-order-card" key={o.id} style={{ marginBottom: 10 }}><div><span>PEDIDO #{o.id.slice(-4)}</span><b>{ORDER_STATUS_INFO[o.status]?.[0] ?? o.status}</b></div>
         <OrderTimer order={o} />
@@ -497,5 +513,6 @@ export function ClientApp({ role }: { role: Role }) {
       </> : <div className="attention-success"><div className="confirm-icon"><Icon name="check" /></div><span>SOLICITUD ENVIADA</span><h2>Ya avisamos al personal</h2><p>Tu solicitud fue enviada. Alguien se acercará pronto a tu mesa.</p><button onClick={() => setAttention(false)}>Entendido</button></div>}
     </div></div>}
     <LogoutButton role={role} />
+    <Toast message={toastMsg} />
   </div></div>
 }

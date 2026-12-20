@@ -5,6 +5,9 @@ import { Logo, ErrorBanner, ORDER_STATUS_INFO } from './components/SharedUI'
 import { useAuth } from './lib/auth'
 import { firebaseInitError } from './lib/firebase'
 import { LoginScreen } from './components/LoginScreen'
+import { useFeed } from './lib/liveStore'
+import { formatTableNumber } from './ClientApp'
+import { Toast, useToast } from './components/Toast'
 import type { IconName, Role, MenuItem, Category, TableInfo, Order, ServiceRequest, Payment, Expense, Review, AttendanceRecord, Employee, ExpenseCategory, ReviewKind, ReviewStatus } from './types'
 import { ROLE_LABELS } from './types'
 import {
@@ -86,40 +89,35 @@ function TopBar({ title, subtitle }: { title: string; subtitle: string }) {
   </header>
 }
 
-function AdminDashboard() {
-  const [orders, setOrders] = useState<Order[]>([])
-  const [payments, setPayments] = useState<Payment[]>([])
-  const [tables, setTables] = useState<TableInfo[]>([])
-  const [serviceReqs, setServiceReqs] = useState<ServiceRequest[]>([])
-  const [expenses, setExpenses] = useState<Expense[]>([])
-  const [reviews, setReviews] = useState<Review[]>([])
-  const [attendance, setAttendance] = useState<AttendanceRecord[]>([])
-  const [employees, setEmployees] = useState<Employee[]>([])
-  const [products, setProducts] = useState<MenuItem[]>([])
-  const [loading, setLoading] = useState(true)
-  const [listenerError, setListenerError] = useState<string | null>(null)
+// Colector de suscripciones compartidas para no repetir código.
+function useFeeds(keys: Parameters<typeof useFeed>[0][]) {
+  const feeds = keys.map((k) => useFeed(k))
+  const error = feeds.map((f) => f.error).find(Boolean) ?? null
+  return { feeds, error }
+}
 
-  useEffect(() => {
-    // Cada lista marca su carga (o su error) para no bloquear la vista
-    // si una fuente de datos falla.
-    let done = 0
-    const step = () => { done++; if (done >= 9) setLoading(false) }
-    const track = <T,>(fn: (cb: (v: T) => void, err?: (m: string) => void) => () => void, setter: (v: T) => void) => {
-      return fn((v) => { setter(v); step() }, (m) => { setListenerError((prev) => prev ?? m); step() })
-    }
-    const unsubs = [
-      track(subscribeOrders, setOrders),
-      track(subscribePayments, setPayments),
-      track(subscribeTables, setTables),
-      track(subscribeServiceRequests, setServiceReqs),
-      track(subscribeExpenses, setExpenses),
-      track(subscribeReviews, setReviews),
-      track(subscribeAttendance, setAttendance),
-      track(subscribeEmployees, setEmployees),
-      track(subscribeProducts, setProducts),
-    ]
-    return () => unsubs.forEach((u) => u())
-  }, [])
+function AdminDashboard() {
+  // Todos los datos vienen de la fuente única (un onSnapshot por colección).
+  const feeds = [
+    useFeed('orders'),
+    useFeed('payments'),
+    useFeed('tables'),
+    useFeed('serviceRequests'),
+    useFeed('expenses'),
+    useFeed('reviews'),
+    useFeed('attendance'),
+    useFeed('employees'),
+    useFeed('products'),
+  ]
+  const [orders, payments, tablesF, serviceReqsF, expensesF, reviewsF, attendanceF, employeesF, productsF] = feeds
+  const loading = feeds.some((f) => f.loading)
+  const listenerError = feeds.map((f) => f.error).find(Boolean) ?? null
+  const serviceReqs = serviceReqsF.data
+  const expenses = expensesF.data
+  const reviews = reviewsF.data
+  const attendance = attendanceF.data
+  const employees = employeesF.data
+  const products = productsF.data
 
   const today = startOfToday()
   const paidPayments = payments.filter((p) => p.status === 'paid')
@@ -254,19 +252,12 @@ function AdminDashboard() {
 }
 
 function ProductsView() {
-  const [products, setProducts] = useState<MenuItem[]>([])
-  const [categories, setCategories] = useState<Category[]>([])
-  const [loading, setLoading] = useState(true)
+  const { data: products, loading, error } = useFeed('products')
+  const { data: categories } = useFeed('categories')
   const [search, setSearch] = useState('')
   const [activeCat, setActiveCat] = useState('all')
   const [editing, setEditing] = useState<MenuItem | null>(null)
   const [showForm, setShowForm] = useState(false)
-
-  useEffect(() => {
-    const unsubP = subscribeProducts((items) => { setProducts(items); setLoading(false) })
-    const unsubC = subscribeCategories((cats) => setCategories(cats))
-    return () => { unsubP(); unsubC() }
-  }, [])
 
   const filtered = products.filter((p) => {
     const matchesSearch = !search || p.name.toLowerCase().includes(search.toLowerCase()) || p.description.toLowerCase().includes(search.toLowerCase())
@@ -285,6 +276,7 @@ function ProductsView() {
       <button className={activeCat === 'all' ? 'active' : ''} onClick={() => setActiveCat('all')}>Todos <b>{catCount('all')}</b></button>
       {categories.map((c) => <button key={c.id} className={activeCat === c.id ? 'active' : ''} onClick={() => setActiveCat(c.id)}>{c.name} <b>{catCount(c.id)}</b></button>)}
     </div>
+    <ErrorBanner message={error} onClose={() => {}} />
     {loading ? <div className="loading-state"><div className="login-spinner"/><p>Cargando productos…</p></div> :
     <div className="table-card">
       <div className="data-row data-head"><span>PRODUCTO</span><span>CATEGORÍA</span><span>PRECIO</span><span>DISPONIBILIDAD</span><span></span><span></span></div>
@@ -398,19 +390,13 @@ function ProductForm({ product, categories, onClose }: { product: MenuItem | nul
 }
 
 function TablesView() {
-  const [tables, setTables] = useState<TableInfo[]>([])
-  const [orders, setOrders] = useState<Order[]>([])
-  const [loading, setLoading] = useState(true)
+  const { data: tables, loading } = useFeed('tables')
+  const { data: orders } = useFeed('orders')
   const [showForm, setShowForm] = useState(false)
   const [newNumber, setNewNumber] = useState('')
   const [newSeats, setNewSeats] = useState(4)
   const [qrTable, setQrTable] = useState<TableInfo | null>(null)
-
-  useEffect(() => {
-    const unsub = subscribeTables((items) => { setTables(items); setLoading(false) })
-    const unsubO = subscribeOrders(setOrders)
-    return () => { unsub(); unsubO() }
-  }, [])
+  const { message: toastMsg, showToast } = useToast()
 
   const statusLabels: Record<TableInfo['status'], string> = { free: 'Disponible', busy: 'Ocupada', prep: 'En preparación', ready: 'Pedido listo', due: 'Cuenta pendiente' }
   // Estado automático: la mesa está ocupada mientras tenga un pedido
@@ -434,6 +420,9 @@ function TablesView() {
     }
   }, [tables])
 
+  // Enlace de mesa: prioriza la URL pública configurada (VITE_PUBLIC_APP_URL)
+  // y cae al dominio de Vercel si no está. Incluye el parámetro de mesa
+  // (?mesa=<token>) para que el QR abra la carta de esa mesa.
   const tableLink = (t: TableInfo): string => {
     const baseUrl = import.meta.env.VITE_PUBLIC_APP_URL?.replace(/\/+$/, '') || 'https://restaurante-00-bdni.vercel.app'
     return `${baseUrl}/mesa?mesa=${t.token}`
@@ -443,18 +432,18 @@ function TablesView() {
     if (!confirm(`¿Regenerar el QR de la mesa ${t.number}? Los enlaces y códigos ya impresos dejarán de funcionar.`)) return
     try {
       await regenerateTableToken(t.id)
-      alert(`QR de la mesa ${t.number} regenerado. Vuelve a descargar e imprimir el código.`)
+      showToast(`QR de la mesa ${formatTableNumber(t.number)} regenerado. Descarga e imprime el código nuevo.`)
     } catch {
-      alert('No se pudo regenerar el QR de la mesa.')
+      showToast('No se pudo regenerar el QR de la mesa.')
     }
   }
 
   const copyLink = async (t: TableInfo) => {
     try {
       await navigator.clipboard.writeText(tableLink(t))
-      alert(`Enlace de la mesa ${t.number} copiado.`)
+      showToast(`Enlace de la mesa ${formatTableNumber(t.number)} copiado.`)
     } catch {
-      alert(tableLink(t))
+      showToast(tableLink(t))
     }
   }
 
@@ -473,7 +462,7 @@ function TablesView() {
           <button onClick={() => { if (confirm(`¿Eliminar la mesa ${t.number}?`)) deleteTable(t.id) }}><Icon name="trash" size={14}/></button>
         </div>
       </div>
-      <strong>{t.number}</strong>
+      <strong>{formatTableNumber(t.number)}</strong>
       <span className={`status-badge ${effectiveStatus(t)}`}><i/>{statusLabels[effectiveStatus(t)]}</span>
       <div className="table-meta"><span>Asientos <b>{t.seats}</b></span></div>
       <div className="table-qr-actions" style={{ display: 'flex', gap: 6, marginTop: 8 }}>
@@ -489,6 +478,7 @@ function TablesView() {
       </button>
     </article>)}</div>}
     {qrTable && <QrModal table={qrTable} link={tableLink(qrTable)} onClose={() => setQrTable(null)} />}
+    <Toast message={toastMsg} />
     {showForm && <div className="modal-backdrop" onClick={() => setShowForm(false)}>
       <div className="product-form-modal" onClick={(e) => e.stopPropagation()}>
         <div className="form-modal-head"><h2>Nueva mesa</h2><button className="modal-close" onClick={() => setShowForm(false)}><Icon name="close" size={18}/></button></div>
@@ -507,6 +497,7 @@ function TablesView() {
 function QrModal({ table, link, onClose }: { table: TableInfo; link: string; onClose: () => void }) {
   const [qrDataUrl, setQrDataUrl] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const { message: toastMsg, showToast } = useToast()
 
   useEffect(() => {
     let active = true
@@ -526,7 +517,7 @@ function QrModal({ table, link, onClose }: { table: TableInfo; link: string; onC
 
   return <div className="modal-backdrop" onClick={onClose}>
     <div className="product-form-modal" style={{ maxWidth: 360 }} onClick={(e) => e.stopPropagation()}>
-      <div className="form-modal-head"><h2>Mesa {table.number}</h2><button className="modal-close" onClick={onClose}><Icon name="close" size={18}/></button></div>
+      <div className="form-modal-head"><h2>Mesa {formatTableNumber(table.number)}</h2><button className="modal-close" onClick={onClose}><Icon name="close" size={18}/></button></div>
       <div className="form-modal-body" style={{ alignItems: 'center', display: 'flex', flexDirection: 'column', gap: 12 }}>
         {error ? <div className="login-error">{error}</div> :
           qrDataUrl ? <img src={qrDataUrl} alt={`QR de la mesa ${table.number}`} style={{ width: 220, height: 220, borderRadius: 12, border: '1px solid #e5e4dc' }}/> :
@@ -535,10 +526,11 @@ function QrModal({ table, link, onClose }: { table: TableInfo; link: string; onC
         <p style={{ fontSize: 10, color: '#888', textAlign: 'center', margin: 0 }}>Quien escanee este código entra directo a la carta de la mesa {table.number}, sin inicio de sesión adicional.</p>
       </div>
       <div className="form-modal-foot">
-        <button className="secondary" onClick={() => void navigator.clipboard.writeText(link).then(() => alert('Enlace copiado.'))}>Copiar enlace</button>
+        <button className="secondary" onClick={() => void navigator.clipboard.writeText(link).then(() => showToast('Enlace copiado.'))}>Copiar enlace</button>
         <button className="primary" onClick={downloadQr} disabled={!qrDataUrl}>Descargar QR</button>
       </div>
     </div>
+    <Toast message={toastMsg} />
   </div>
 }
 
@@ -547,12 +539,8 @@ function QrModal({ table, link, onClose }: { table: TableInfo; link: string; onC
 // ==================================================================
 
 function ExpensesView() {
-  const [expenses, setExpenses] = useState<Expense[]>([])
-  const [loading, setLoading] = useState(true)
+  const { data: expenses, loading, error } = useFeed('expenses')
   const [showForm, setShowForm] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => subscribeExpenses((items) => { setExpenses(items); setLoading(false) }, setError), [])
 
   const today = startOfToday()
   const week = startOfWeek()
@@ -568,7 +556,7 @@ function ExpensesView() {
       </div>
       <button className="primary" onClick={() => setShowForm(true)}><Icon name="plus"/> Nuevo registro</button>
     </div>
-    <ErrorBanner message={error} onClose={() => setError(null)} />
+    <ErrorBanner message={error} onClose={() => {}} />
     {loading ? <div className="loading-state"><div className="login-spinner"/><p>Cargando gastos…</p></div> :
     <div className="table-card">
       <div className="data-row data-head" style={{ gridTemplateColumns: '1fr 1.4fr 1fr .8fr .8fr 40px' }}><span>FECHA</span><span>INGREDIENTE / INSUMO</span><span>PROVEEDOR</span><span>CANTIDAD</span><span>TOTAL</span><span></span></div>
@@ -1007,25 +995,23 @@ function KitchenApp({ role }: { role: Role }) {
 }
 
 function CashierApp({ role }: { role: Role }) {
-  const [orders, setOrders] = useState<Order[]>([])
-  const [tables, setTables] = useState<TableInfo[]>([])
-  const [payments, setPayments] = useState<Payment[]>([])
-  const [products, setProducts] = useState<MenuItem[]>([])
-  const [loading, setLoading] = useState(true)
+  // Fuente única en vivo: mismos listeners compartidos que Vista general
+  // y Mesas y QR, sin duplicar conexiones.
+  const ordersFeed = useFeed('orders')
+  const tablesFeed = useFeed('tables')
+  const paymentsFeed = useFeed('payments')
+  const productsFeed = useFeed('products')
+  const orders = ordersFeed.data
+  const tables = tablesFeed.data
+  const payments = paymentsFeed.data
+  const products = productsFeed.data
+  const loading = ordersFeed.loading || tablesFeed.loading || paymentsFeed.loading
   const [actingId, setActingId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [listenerError, setListenerError] = useState<string | null>(null)
   const [paying, setPaying] = useState<Order | null>(null)
   const [payMethod, setPayMethod] = useState<'cash' | 'yape' | 'other' | null>(null)
   const [payRef, setPayRef] = useState('')
-
-  useEffect(() => {
-    const unsubO = subscribeOrders((items) => { setOrders(items); setLoading(false) }, setListenerError)
-    const unsubT = subscribeTables(setTables, setListenerError)
-    const unsubP = subscribePayments(setPayments, setListenerError)
-    const unsubPr = subscribeProducts(setProducts, setListenerError)
-    return () => { unsubO(); unsubT(); unsubP(); unsubPr() }
-  }, [])
+  const listenerError = ordersFeed.error ?? tablesFeed.error ?? paymentsFeed.error ?? productsFeed.error
 
   // Los pedidos del cliente llegan sin precios (el cliente no envía
   // precios). El importe real se calcula desde /products.
@@ -1042,6 +1028,8 @@ function CashierApp({ role }: { role: Role }) {
     setError(null)
     try {
       await verifyPayment(paymentId, status)
+      // Al aprobar, la mesa queda libre: el pedido pasa a pagado y
+      // Mesas y QR lo refleja al instante (misma fuente de datos).
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error al actualizar el pago.')
     } finally {
@@ -1168,19 +1156,16 @@ function CashierApp({ role }: { role: Role }) {
 }
 
 function WaiterApp({ role }: { role: Role }) {
-  const [requests, setRequests] = useState<ServiceRequest[]>([])
-  const [orders, setOrders] = useState<Order[]>([])
-  const [tables, setTables] = useState<TableInfo[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  // Fuente única en vivo compartida con los demás paneles.
+  const requestsFeed = useFeed('serviceRequests')
+  const ordersFeed = useFeed('orders')
+  const tablesFeed = useFeed('tables')
+  const requests = requestsFeed.data
+  const orders = ordersFeed.data
+  const tables = tablesFeed.data
+  const loading = requestsFeed.loading
   const [actionError, setActionError] = useState<string | null>(null)
-
-  useEffect(() => {
-    const unsubR = subscribeServiceRequests((items) => { setRequests(items); setLoading(false) }, setError)
-    const unsubO = subscribeOrders(setOrders, setError)
-    const unsubT = subscribeTables(setTables, setError)
-    return () => { unsubR(); unsubO(); unsubT() }
-  }, [])
+  const error = requestsFeed.error ?? ordersFeed.error ?? tablesFeed.error
 
   const active = requests.filter((r) => r.status !== 'done')
   const completed = requests.filter((r) => r.status === 'done')
@@ -1208,7 +1193,7 @@ function WaiterApp({ role }: { role: Role }) {
   return <div className="ops-shell waiter-shell">
     <header className="ops-header"><Logo /><div className="ops-title"><Icon name="bell" /><div><strong>Atención de mesas</strong><span>Panel exclusivo para mozos · Salón principal</span></div></div><div className="ops-right"><div className="live"><i /> Solicitudes en vivo</div><button className="icon-button"><Icon name="bell" />{active.length + readyOrders.length > 0 && <b>{active.length + readyOrders.length}</b>}</button></div></header>
     <main className="waiter-main">
-      <ErrorBanner message={error || actionError} onClose={() => { setError(null); setActionError(null) }} />
+      <ErrorBanner message={error || actionError} onClose={() => setActionError(null)} />
       <section className="waiter-heading"><div><p className="eyebrow">SERVICIO EN SALÓN</p><h1>Peticiones de clientes</h1><p>Recibe y atiende las solicitudes enviadas desde cada mesa.</p></div>
         <div className="waiter-stats"><article><span>PENDIENTES</span><strong>{requests.filter((r) => r.status === 'pending').length}</strong></article><article><span>EN CAMINO</span><strong>{requests.filter((r) => r.status === 'attending').length}</strong></article><article><span>PEDIDOS LISTOS</span><strong>{readyOrders.length}</strong></article></div>
       </section>
