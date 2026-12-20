@@ -109,9 +109,12 @@ function AdminDashboard() {
     useFeed('employees'),
     useFeed('products'),
   ]
-  const [orders, payments, tablesF, serviceReqsF, expensesF, reviewsF, attendanceF, employeesF, productsF] = feeds
+  const [ordersF, paymentsF, tablesF, serviceReqsF, expensesF, reviewsF, attendanceF, employeesF, productsF] = feeds
   const loading = feeds.some((f) => f.loading)
   const listenerError = feeds.map((f) => f.error).find(Boolean) ?? null
+  const orders = ordersF.data
+  const payments = paymentsF.data
+  const tables = tablesF.data
   const serviceReqs = serviceReqsF.data
   const expenses = expensesF.data
   const reviews = reviewsF.data
@@ -1057,7 +1060,7 @@ function CashierApp({ role }: { role: Role }) {
   return <div className="ops-shell cashier-shell">
     <header className="ops-header"><Logo /><div className="ops-title"><Icon name="cash" /><div><strong>Panel de caja</strong><span>Turno de caja 01</span></div></div><div className="ops-right"><div className="live"><i /> En vivo</div><button className="icon-button"><Icon name="bell" />{pendingYape.length > 0 && <b>{pendingYape.length}</b>}</button></div></header>
     <main className="cashier-main">
-      <ErrorBanner message={listenerError} onClose={() => setListenerError(null)} />
+      <ErrorBanner message={listenerError} onClose={() => {}} />
       <section className="cash-summary" aria-label="Arqueo del turno">
         <article className="cash-stat cash-stat-cash"><span>Efectivo</span><strong>{fmtMoney(cashToday)}</strong></article>
         <article className="cash-stat cash-stat-yape"><span>Yape</span><strong>{fmtMoney(yapeToday)}</strong></article>
