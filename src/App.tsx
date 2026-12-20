@@ -187,7 +187,7 @@ function AdminDashboard() {
   const METHOD_LABELS: Record<string, string> = { cash: 'Efectivo', yape: 'Yape' }
 
   return <div className="dashboard">
-    <ErrorBanner message={listenerError} onClose={() => setListenerError(null)} />
+    <ErrorBanner message={listenerError} onClose={() => {}} />
     {loading ? <div className="loading-state"><div className="login-spinner"/><p>Cargando datos del restaurante…</p></div> :
     <>
     <section className="metric-grid">
