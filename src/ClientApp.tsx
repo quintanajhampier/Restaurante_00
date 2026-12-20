@@ -7,7 +7,7 @@ import { firebaseInitError } from './lib/firebase'
 import type { Role, MenuItem, Category, TableInfo, Order, ServiceRequest, OrderItem, ReviewKind } from './types'
 import {
   subscribeClientOrders, subscribeClientServiceRequests, subscribeAvailableProducts,
-  createOrder, createServiceRequest, createReview,
+  createOrder, createServiceRequest, createReview, getTableByToken,
 } from './lib/firestore'
 import { useFeed } from './lib/liveStore'
 import { Toast, useToast } from './components/Toast'
@@ -285,22 +285,35 @@ export function ClientApp({ role }: { role: Role }) {
     }
   }, [orders, selectedTable])
 
-  // Restaurar la mesa: primero el enlace QR (?mesa=<token>), luego la
-  // sesión guardada en este navegador. La sesión en localStorage NO se
-  // guarda al escanear: se persiste recién con el primer pedido enviado.
+  // Resolver el QR al instante: una lectura directa por token, sin
+  // esperar la lista completa de mesas. Es lo primero que corre al
+  // escanear, así la mesa se muestra de inmediato.
+  const [qrResolved, setQrResolved] = useState<TableInfo | null>(null)
+  useEffect(() => {
+    if (sessionRestored.current) return
+    const qrToken = readQrToken()
+    if (!qrToken) return
+    sessionRestored.current = true
+    let cancelled = false
+    getTableByToken(qrToken)
+      .then((t) => {
+        if (cancelled) return
+        if (t) {
+          setQrResolved(t)
+          setSelectedTable(t.id)
+        } else {
+          sessionRestored.current = false
+        }
+      })
+      .catch(() => { sessionRestored.current = false })
+    return () => { cancelled = true }
+  }, [])
+
+  // Sin QR en la URL: restaurar la sesión guardada en este navegador
+  // (si ya tiene pedidos) cuando la lista de mesas esté disponible.
   useEffect(() => {
     if (sessionRestored.current || tablesFeed.loading) return
     sessionRestored.current = true
-
-    const qrToken = readQrToken()
-    if (qrToken) {
-      const match = tables.find((t) => t.token === qrToken)
-      if (match) {
-        setSelectedTable(match.id)
-        return
-      }
-      // Token desconocido: seguimos el flujo normal en lugar de bloquear.
-    }
 
     const saved = loadTableSession()
     if (saved && tables.some((t) => t.id === saved.tableId)) {
@@ -403,11 +416,16 @@ export function ClientApp({ role }: { role: Role }) {
   })
 
   const categories = [...new Set(products.map((p) => p.category))].filter(Boolean)
-  const selectedTableNumber = tables.find((t) => t.id === selectedTable)?.number ?? '?'
+  const selectedTableNumber = tables.find((t) => t.id === selectedTable)?.number
+    ?? (qrResolved && qrResolved.id === selectedTable ? qrResolved.number : '')
+    ?? ''
+  // Si el QR ya resolvió la mesa, no bloqueamos con el selector aunque
+  // la lista de mesas tarde: la carta abre de una vez.
+  const tableKnown = !!selectedTable && (tables.length === 0 ? !!qrResolved : tables.some((t) => t.id === selectedTable))
   const menuError = productsFeed.error
   const menuLoading = productsFeed.loading
 
-  if (!selectedTable && tables.length > 0) {
+  if (!tableKnown) {
     return <div className="client-bg"><div className="phone-app">
       <header className="client-header"><Logo /></header>
       <div className="client-page">
@@ -424,8 +442,10 @@ export function ClientApp({ role }: { role: Role }) {
     </div></div>
   }
 
+  // Mesa conocida pero la lista de mesas aún no llega: el número viene
+  // directo del QR resuelto, así nunca se muestra "?".
   return <div className="client-bg"><div className="phone-app">
-    <header className="client-header"><Logo /><button className="client-table"><span>MESA</span><strong>{formatTableNumber(selectedTableNumber)}</strong></button></header>
+    <header className="client-header"><Logo /><button className="client-table"><span>MESA</span><strong>{selectedTableNumber ? formatTableNumber(selectedTableNumber) : '…'}</strong></button></header>
     <div className="welcome"><div><p>Buenas,</p><h1>¿Qué se te antoja hoy?</h1></div><button aria-label="Solicitar atención" onClick={() => { setAttention(true); setAttentionSent(false) }} className="icon-button attention-bell"><Icon name="bell" /><span>Atención</span></button></div>
     {orderError && <div style={{ padding: '0 19px 10px' }}><ErrorBanner message={orderError} onClose={() => setOrderError(null)} /></div>}
     {tab === 'menu' && <>
@@ -464,6 +484,7 @@ export function ClientApp({ role }: { role: Role }) {
         <button className="client-submit" disabled={sendingReview || !rating || reviewText.trim().length < 3} onClick={handleSendReview}>{sendingReview ? 'Enviando…' : 'Enviar comentario privado'} <Icon name="arrow" /></button>
       </>}
     </div>}
+    {tables.length === 0 && <div style={{ padding: '0 19px 10px' }}><ErrorBanner message="Reconectando con el restaurante… los números de mesa y el estado pueden tardar unos segundos." onClose={() => {}} /></div>}
     <nav className="client-nav"><button className={tab === 'menu' ? 'active' : ''} onClick={() => setTab('menu')}><Icon name="grid" /><span>Menú</span></button><button className={tab === 'orders' ? 'active' : ''} onClick={() => setTab('orders')}><Icon name="bag" /><span>Pedidos</span></button><button className={tab === 'review' ? 'active' : ''} onClick={() => setTab('review')}><Icon name="message" /><span>Opinión</span></button></nav>
     {cartCount > 0 && tab === 'menu' && <button className="cart-bar" onClick={() => setSent(true)}><span><b>{cartCount}</b> Ver mi pedido</span><strong>S/ {cartTotal.toFixed(2)} <Icon name="arrow" /></strong></button>}
     {detail && <DetailModal product={detail} onAdd={addToCart} onClose={() => setDetail(null)} />}

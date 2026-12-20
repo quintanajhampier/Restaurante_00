@@ -216,6 +216,28 @@ export function subscribeTables(onData: (tables: TableInfo[]) => void, onError?:
     })
 }
 
+/**
+ * Resuelve un token de QR a su mesa con UNA lectura directa, sin
+ * escuchar la colección completa. Es lo primero que corre al escanear,
+ * así la mesa aparece al instante aunque el resto de la carga siga.
+ */
+export async function getTableByToken(token: string): Promise<TableInfo | null> {
+  if (!token) return null
+  const q = query(collection(db, 'tables'), where('token', '==', token))
+  const snap = await getDocs(q)
+  const d = snap.docs[0]
+  if (!d) return null
+  const data = d.data()
+  return {
+    id: d.id,
+    number: data.number ?? d.id,
+    status: data.status ?? 'free',
+    seats: data.seats ?? 4,
+    token: data.token ?? token,
+    createdAt: data.createdAt?.toMillis?.() ?? 0,
+  }
+}
+
 export async function createTable(number: string, seats: number): Promise<void> {
   await addDoc(collection(db, 'tables'), {
     number,
