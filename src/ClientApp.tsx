@@ -327,7 +327,9 @@ export function ClientApp({ role }: { role: Role }) {
 
     const qrToken = readQrToken()
     if (qrToken) {
-      const match = tables.find((t) => t.token === qrToken)
+      // Acepta el token QR vigente y, por compatibilidad con enlaces
+      // viejos, también el identificador del documento de la mesa.
+      const match = tables.find((t) => t.token === qrToken || t.id === qrToken)
       if (match) {
         setSelectedTable(match.id)
         return

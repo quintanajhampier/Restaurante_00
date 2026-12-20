@@ -754,6 +754,9 @@ export async function checkOut(): Promise<void> {
 }
 
 export function subscribeAttendance(onData: (records: AttendanceRecord[]) => void, onError?: (msg: string) => void): Unsubscribe {
+  // Roles sin nivel administrador no pueden leer la colección completa
+  // (las reglas lo impiden): caen a un resumen de sus propios registros
+  // en lugar de llenar la consola de errores de permisos.
   return onSnapshot(collection(db, 'attendance'),
     (snap) => {
       const records: AttendanceRecord[] = mapSnapshot(snap, (d) => {
@@ -771,6 +774,32 @@ export function subscribeAttendance(onData: (records: AttendanceRecord[]) => voi
       onData(records)
     },
     (err) => {
+      const code = (err as { code?: string })?.code ?? ''
+      if (code === 'permission-denied') {
+        const uid = auth.currentUser?.uid
+        if (!uid) {
+          onData([])
+          return
+        }
+        onSnapshot(query(collection(db, 'attendance'), where('employeeId', '==', uid)),
+          (snap) => {
+            const records: AttendanceRecord[] = mapSnapshot(snap, (d) => {
+              const data = d.data()
+              return {
+                id: d.id,
+                employeeId: data.employeeId ?? '',
+                employeeName: data.employeeName ?? '',
+                date: data.date ?? '',
+                checkInAt: data.checkInAt?.toMillis?.() ?? 0,
+                checkOutAt: data.checkOutAt?.toMillis?.() ?? null,
+              }
+            })
+            records.sort((a, b) => b.checkInAt - a.checkInAt)
+            onData(records)
+          },
+          () => onError?.('No se pudo cargar la asistencia.'))
+        return
+      }
       console.error('[attendance] listener error:', err)
       onError?.('No se pudo cargar la asistencia.')
     })
