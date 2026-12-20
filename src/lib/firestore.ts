@@ -105,7 +105,11 @@ export function subscribeProducts(onData: (items: MenuItem[]) => void, onError?:
     },
     (err) => {
       console.error('[products] listener error:', err)
-      onError?.('No se pudieron cargar los productos. ' + (err.code === 'permission-denied' ? 'Permisos insuficientes.' : 'Sin conexión.'))
+      if (err.code === 'permission-denied') {
+        onError?.('Tu cuenta no figura como personal activo en el restaurante. Pide al propietario que registre o active tu usuario en Equipo y permisos.')
+        return
+      }
+      onError?.('No se pudieron cargar los productos. Sin conexión con el servidor.')
     })
 }
 
