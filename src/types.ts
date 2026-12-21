@@ -147,6 +147,9 @@ export interface TableInfo {
   seats: number
   token: string
   createdAt: number
+  // Ticket activo: id del pedido abierto que ocupa la mesa.
+  // Caja lo limpia (y pone la mesa LIBRE) al confirmar el pago.
+  activeTicketId: string | null
 }
 
 // Token de mesa: capability del enlace QR (/mesa?mesa=<token>).

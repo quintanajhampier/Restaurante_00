@@ -349,9 +349,19 @@ export function ClientApp({ role }: { role: Role }) {
 
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0)
   const cartTotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0)
+  const activeOrders = orders.filter((o) => !['paid', 'cancelled'].includes(o.status))
+  const latestActive = activeOrders[0]
   // Los pedidos guardados no traen precios: se calculan desde la carta.
   const savedPriceMap = useMemo(() => new Map(products.map((p) => [p.id, p.price])), [products])
   const orderTotal = (o: Order) => o.items.reduce((s, i) => s + (savedPriceMap.get(i.productId) ?? 0) * i.quantity, 0)
+
+// Efecto del botón +: rebote, cambio de color y "+1" flotante por un segundo.
+  const [plusFx, setPlusFx] = useState<{ id: string; key: number } | null>(null)
+  useEffect(() => {
+    if (!plusFx) return
+    const t = setTimeout(() => setPlusFx(null), 900)
+    return () => clearTimeout(t)
+  }, [plusFx])
 
   const addToCart = (product: MenuItem, note = '') => {
     setCart((prev) => {
@@ -359,6 +369,8 @@ export function ClientApp({ role }: { role: Role }) {
       if (existing) return prev.map((i) => i.productId === product.id ? { ...i, quantity: i.quantity + 1 } : i)
       return [...prev, { productId: product.id, name: product.name, price: product.price, quantity: 1, note }]
     })
+    setPlusFx({ id: product.id, key: Date.now() })
+    showToast('Añadido al pedido')
   }
 
   const changeQty = (productId: string, delta: number) => {
@@ -456,12 +468,22 @@ export function ClientApp({ role }: { role: Role }) {
           </button>)}
         </div>
       </div>
-      <LogoutButton role={role} />
     </div></div>
   }
 
   return <div className="client-bg"><div className="phone-app">
     <header className="client-header"><Logo /><button className="client-table"><span>MESA</span><strong>{formatTableNumber(selectedTableNumber)}</strong></button></header>
+    <button className={`orders-bar${tab === 'orders' ? ' active' : ''}`} onClick={() => setTab('orders')}>
+      <span className="orders-bar-icon"><Icon name="bag" size={16} /></span>
+      <span className="orders-bar-text">
+        <b>Mis pedidos</b>
+        <small>{latestActive
+          ? ORDER_STATUS_INFO[latestActive.status]?.[0] ?? latestActive.status
+          : cartCount > 0 ? `Carrito con ${cartCount} productos` : 'Sin pedidos activos'}</small>
+      </span>
+      {activeOrders.length > 0 && <em>{activeOrders.length}</em>}
+      <Icon name="arrow" size={14} />
+    </button>
     <div className="welcome"><div><p>Buenas,</p><h1>¿Qué se te antoja hoy?</h1></div><button aria-label="Solicitar atención" onClick={() => { setAttention(true); setAttentionSent(false) }} className="icon-button attention-bell"><Icon name="bell" /><span>Atención</span></button></div>
     {orderError && <div style={{ padding: '0 19px 10px' }}><ErrorBanner message={orderError} onClose={() => setOrderError(null)} /></div>}
     {tab === 'menu' && <>
@@ -470,7 +492,7 @@ export function ClientApp({ role }: { role: Role }) {
       {menuLoading ? <div className="loading-state"><div className="login-spinner" /><p>Cargando menú…</p></div> :
       menuError ? <div className="client-page"><p className="page-intro">No pudimos cargar la carta: {menuError}</p></div> :
       filteredProducts.length === 0 ? <div className="client-page"><p className="page-intro">No hay productos disponibles en este momento.</p></div> :
-      <div className="client-products">{filteredProducts.map((d) => <article onClick={() => setDetail(d)} key={d.id}><img src={d.imageUrl || '/assets/chaufa.png'} /><h3>{d.name}</h3><p>{d.description}</p><div><strong>S/ {d.price.toFixed(2)}</strong><button onClick={(e) => { e.stopPropagation(); addToCart(d) }}><Icon name="plus" /></button></div></article>)}</div>}
+      <div className="client-products">{filteredProducts.map((d) => <article onClick={() => setDetail(d)} key={d.id}><img src={d.imageUrl || '/assets/chaufa.png'} /><h3>{d.name}</h3><p>{d.description}</p><div><strong>S/ {d.price.toFixed(2)}</strong><button className={`plus-btn${plusFx?.id === d.id ? ' fx' : ''}`} onClick={(e) => { e.stopPropagation(); addToCart(d) }}><Icon name="plus" />{plusFx && plusFx.id === d.id && <span key={plusFx.key} className="plus-fly">+1</span>}</button></div></article>)}</div>}
     </>}
     {tab === 'orders' && <div className="client-page"><p className="eyebrow">MESA {formatTableNumber(selectedTableNumber)}</p><h1>Mis pedidos</h1>
       {orders.length === 0 ? <div className="empty-requests"><div><Icon name="bag" /></div><h3>Aún no tienes pedidos</h3><p>Cuando envíes un pedido, podrás seguir su estado aquí.</p></div> :
@@ -500,7 +522,7 @@ export function ClientApp({ role }: { role: Role }) {
         <button className="client-submit" disabled={sendingReview || !rating || reviewText.trim().length < 3} onClick={handleSendReview}>{sendingReview ? 'Enviando…' : 'Enviar comentario privado'} <Icon name="arrow" /></button>
       </>}
     </div>}
-    <nav className="client-nav"><button className={tab === 'menu' ? 'active' : ''} onClick={() => setTab('menu')}><Icon name="grid" /><span>Menú</span></button><button className={tab === 'orders' ? 'active' : ''} onClick={() => setTab('orders')}><Icon name="bag" /><span>Pedidos</span></button><button className={tab === 'review' ? 'active' : ''} onClick={() => setTab('review')}><Icon name="message" /><span>Opinión</span></button></nav>
+    <nav className="client-nav"><button className={tab === 'menu' ? 'active' : ''} onClick={() => setTab('menu')}><Icon name="grid" /><span>Menú</span></button><button className={tab === 'review' ? 'active' : ''} onClick={() => setTab('review')}><Icon name="message" /><span>Opinión</span></button></nav>
     {cartCount > 0 && tab === 'menu' && <button className="cart-bar" onClick={() => setSent(true)}><span><b>{cartCount}</b> Ver mi pedido</span><strong>S/ {cartTotal.toFixed(2)} <Icon name="arrow" /></strong></button>}
     {detail && <DetailModal product={detail} onAdd={addToCart} onClose={() => setDetail(null)} />}
     {sent && <div className="modal-backdrop" onClick={() => setSent(false)}>
@@ -552,7 +574,6 @@ export function ClientApp({ role }: { role: Role }) {
         <button className="attention-submit" disabled={!attentionOption && !attentionText.trim()} onClick={handleAttention}>Enviar solicitud <Icon name="arrow" /></button>
       </> : <div className="attention-success"><div className="confirm-icon"><Icon name="check" /></div><span>SOLICITUD ENVIADA</span><h2>Ya avisamos al personal</h2><p>Tu solicitud fue enviada. Alguien se acercará pronto a tu mesa.</p><button onClick={() => setAttention(false)}>Entendido</button></div>}
     </div></div>}
-    <LogoutButton role={role} />
     <Toast message={toastMsg} />
   </div></div>
 }

@@ -236,7 +236,24 @@ service cloud.firestore {
 
     match /tables/{tableId} {
       allow read: if isClient() || isActiveStaff();
-      allow create, update, delete: if isAdminLevel() && isActiveStaff();
+      allow create, delete: if isAdminLevel() && isActiveStaff();
+
+      // Administración: control total de la mesa.
+      allow update: if isAdminLevel() && isActiveStaff();
+
+      // CAJA libera la mesa al confirmar el pago: LIBRE y sin ticket.
+      allow update: if hasAnyRole(['cashier'])
+        && isActiveStaff()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'activeTicketId', 'updatedAt'])
+        && request.resource.data.status == 'free'
+        && request.resource.data.activeTicketId == null;
+
+      // CLIENTE registra el ticket activo al enviar su primer pedido
+      // (solo ocupa la mesa, nunca la libera).
+      allow update: if isClient()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['activeTicketId', 'status'])
+        && request.resource.data.activeTicketId is string
+        && request.resource.data.status == 'busy';
     }
 
     // ============================================================

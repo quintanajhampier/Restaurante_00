@@ -404,3 +404,27 @@
   to { opacity: 1; transform: translate(-50%, 0); }
 }
 @media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
+
+/* ============================================================
+   BARRA FIJA "MIS PEDIDOS" (cliente): siempre visible arriba
+   ============================================================ */
+.orders-bar { display: flex; align-items: center; gap: 10px; width: calc(100% - 38px); margin: 0 19px 4px; padding: 10px 14px; border: 1px solid #dedbd2; background: #fff; border-radius: 14px; cursor: pointer; text-align: left; transition: box-shadow .2s, border-color .2s; }
+.orders-bar:hover { box-shadow: 0 4px 14px rgba(40,44,39,.08); }
+.orders-bar.active { border-color: #282c27; }
+.orders-bar-icon { width: 34px; height: 34px; border-radius: 10px; background: #fdf0e9; color: #b65337; display: grid; place-items: center; flex: none; }
+.orders-bar-text { flex: 1; min-width: 0; }
+.orders-bar-text b { display: block; font: 800 13px Manrope; color: #282c27; }
+.orders-bar-text small { display: block; font-size: 10px; color: #8a8b84; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.orders-bar em { font: 800 11px Manrope; font-style: normal; background: #d96141; color: #fff; border-radius: 10px; min-width: 18px; height: 18px; display: grid; place-items: center; padding: 0 5px; }
+.orders-bar > svg { color: #999; flex: none; }
+
+/* ============================================================
+   EFECTO DEL BOTÓN +: rebote, color y "+1" flotante
+   ============================================================ */
+.plus-btn { position: relative; transition: transform .15s, background .15s, border-color .15s; }
+.plus-btn.fx { animation: plus-bounce .5s ease; background: #d96141; border-color: #d96141; color: #fff; }
+.plus-btn.fx svg { color: #fff; }
+@keyframes plus-bounce { 0% { transform: scale(1); } 35% { transform: scale(1.35); } 60% { transform: scale(.9); } 100% { transform: scale(1); } }
+.plus-fly { position: absolute; right: -2px; top: -14px; font: 800 11px Manrope; color: #4d8252; animation: plus-fly .9s ease forwards; pointer-events: none; }
+@keyframes plus-fly { 0% { opacity: 0; transform: translateY(4px); } 25% { opacity: 1; } 100% { opacity: 0; transform: translateY(-16px); } }
+@media (prefers-reduced-motion: reduce) { .plus-btn.fx { animation: none; } .plus-fly { animation: none; opacity: 0; } }

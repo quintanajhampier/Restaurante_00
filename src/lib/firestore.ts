@@ -210,6 +210,7 @@ export function subscribeTables(onData: (tables: TableInfo[]) => void, onError?:
           seats: data.seats ?? 4,
           token: data.token ?? '',
           createdAt: data.createdAt?.toMillis?.() ?? 0,
+          activeTicketId: (data.activeTicketId as string | null) ?? null,
         }
       })
       tables.sort((a, b) => a.number.localeCompare(b.number, undefined, { numeric: true }))
@@ -316,6 +317,18 @@ export async function createOrder(tableId: string, items: OrderItem[], notes: st
       preparedAt: null,
       deliveredAt: null,
     })
+
+    // Ticket activo en la mesa: referencia del pedido abierto que
+    // ocupa la mesa. Caja lo limpia atómicamente al confirmar pago.
+    try {
+      await updateDoc(doc(db, 'tables', tableId), {
+        activeTicketId: docRef.id,
+        status: 'busy',
+      })
+    } catch {
+      // La mesa ya tiene ticket o sin permiso: el pedido sigue válido;
+      // Caja libera la mesa al cobrar.
+    }
     return docRef.id
   } catch (err) {
     throw orderError(err)
@@ -520,6 +533,11 @@ export async function registerCashPayment(orderId: string, method: 'cash' | 'yap
       })
       const total = order.items.reduce((sum, i) => sum + (prices.get(i.productId) ?? 0) * i.quantity, 0)
 
+      // Lecturas antes de las escrituras (requisito de transacciones):
+      // mesa que se liberará con el cobro.
+      const tableRef = order.tableId ? doc(db, 'tables', order.tableId) : null
+      const tableSnap = tableRef ? await tx.get(tableRef) : null
+
       tx.set(paymentRef, {
         orderId,
         clientId: order.clientId,
@@ -533,6 +551,15 @@ export async function registerCashPayment(orderId: string, method: 'cash' | 'yap
         createdAt: serverTimestamp(),
       })
       tx.update(orderRef, { status: 'paid' })
+
+      // Cierre de mesa atómico con el cobro: LIBRE y sin ticket activo
+      if (tableRef && tableSnap?.exists()) {
+        tx.update(tableRef, {
+          status: 'free',
+          activeTicketId: null,
+          updatedAt: serverTimestamp(),
+        })
+      }
     })
   } catch (err) {
     if (err instanceof Error && err.message.includes('ya está pagado')) throw err
@@ -558,15 +585,32 @@ export async function verifyPayment(id: string, status: 'paid' | 'rejected'): Pr
       if (payment.status === 'paid') return // idempotente
       if (payment.status !== 'pending_verification') throw new Error('Este pago ya fue procesado.')
 
+      // Lecturas antes de las escrituras (requisito de transacciones)
+      const isApproval = status === 'paid' && typeof payment.orderId === 'string'
+      const orderRef = isApproval ? doc(db, 'orders', payment.orderId as string) : null
+      const orderSnap = orderRef ? await tx.get(orderRef) : null
+      const tableRef = orderSnap?.exists() && orderSnap.data().tableId
+        ? doc(db, 'tables', orderSnap.data().tableId as string)
+        : null
+      const tableSnap = tableRef ? await tx.get(tableRef) : null
+
       tx.update(paymentRef, {
         status,
         verifiedBy: uid,
         verifiedAt: serverTimestamp(),
       })
 
-      if (status === 'paid' && typeof payment.orderId === 'string') {
-        const orderRef = doc(db, 'orders', payment.orderId)
+      if (orderRef && isApproval) {
         tx.update(orderRef, { status: 'paid' })
+
+        // Cierre de mesa atómico: la mesa queda LIBRE y sin ticket
+        if (tableRef && tableSnap?.exists()) {
+          tx.update(tableRef, {
+            status: 'free',
+            activeTicketId: null,
+            updatedAt: serverTimestamp(),
+          })
+        }
       }
     })
   } catch (err) {
