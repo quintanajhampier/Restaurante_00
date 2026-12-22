@@ -491,15 +491,20 @@ export function ClientApp({ role }: { role: Role }) {
       <div className="client-products">{filteredProducts.map((d) => <article onClick={() => setDetail(d)} key={d.id}><img src={d.imageUrl || '/assets/chaufa.png'} /><h3>{d.name}</h3><p>{d.description}</p><div><strong>S/ {d.price.toFixed(2)}</strong><button className={`plus-btn${plusFx?.id === d.id ? ' fx' : ''}`} onClick={(e) => { e.stopPropagation(); addToCart(d) }}><Icon name="plus" />{plusFx && plusFx.id === d.id && <span key={plusFx.key} className="plus-fly">+1</span>}</button></div></article>)}</div>}
     </>}
     {tab === 'orders' && <div className="client-page"><p className="eyebrow">MESA {formatTableNumber(selectedTableNumber)}</p><h1>Mis pedidos</h1>
-      {orders.length === 0 ? <div className="empty-requests"><div><Icon name="bag" /></div><h3>Aún no tienes pedidos</h3><p>Cuando envíes un pedido, podrás seguir su estado aquí.</p></div> :
-      orders.map((o) => <div className="client-order-card" key={o.id} style={{ marginBottom: 10 }}><div><span>PEDIDO #{o.id.slice(-4)}</span><b>{ORDER_STATUS_INFO[o.status]?.[0] ?? o.status}</b></div>
+      {/* Solo pedidos activos de esta sesión: los pagados/cerrados se
+          ocultan aquí (quedan en Administración, Ventas y reportes). */}
+      {(() => {
+        const visibleOrders = orders.filter((o) => !['paid', 'closed', 'cancelled'].includes(o.status))
+        return visibleOrders.length === 0 ? <div className="empty-requests"><div><Icon name="bag" /></div><h3>Aún no tienes pedidos</h3><p>Cuando envíes un pedido, podrás seguir su estado aquí.</p></div> :
+        visibleOrders.map((o) => <div className="client-order-card" key={o.id} style={{ marginBottom: 10 }}><div><span>PEDIDO #{o.id.slice(-4)}</span><b>{ORDER_STATUS_INFO[o.status]?.[0] ?? o.status}</b></div>
         <OrderTimer order={o} />
         <ul style={{ listStyle: 'none', padding: 0, margin: '12px 0' }}>{o.items.map((item, i) => <li key={i} style={{ fontSize: 11, padding: '4px 0' }}><b>{item.quantity}×</b> {item.name}</li>)}</ul>
         <div className="order-total"><span>{o.items.reduce((s, i) => s + i.quantity, 0)} productos</span><strong>S/ {orderTotal(o).toFixed(2)}</strong></div>
         <button className="ticket-download" onClick={() => { void downloadTicket(o, selectedTableNumber, savedPriceMap) }}>
           <Icon name="download" size={14} /> Descargar ticket
         </button>
-      </div>)}
+      </div>)
+      })()}
       {myRequests.filter((r) => r.status !== 'done').length > 0 && <>
         <h3 style={{ fontSize: 12, margin: '20px 0 8px' }}>Tus solicitudes de atención</h3>
         {myRequests.filter((r) => r.status !== 'done').map((r) => <div key={r.id} className="payment-history"><p><span><strong>{r.request}</strong><small>{r.status === 'pending' ? 'Pendiente de atención' : 'El mozo va en camino'}</small></span><Icon name={r.status === 'pending' ? 'clock' : 'check'} size={14} /></p></div>)}
