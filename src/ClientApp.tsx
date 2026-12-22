@@ -4,7 +4,7 @@ import { LogoutButton } from './components/LogoutButton'
 import { Logo, ErrorBanner, ORDER_STATUS_INFO } from './components/SharedUI'
 import { useAuth } from './lib/auth'
 import { firebaseInitError } from './lib/firebase'
-import type { Role, MenuItem, Category, TableInfo, Order, ServiceRequest, OrderItem, ReviewKind } from './types'
+import type { Role, MenuItem, Category, Order, ServiceRequest, OrderItem, ReviewKind } from './types'
 import {
   subscribeClientOrders, subscribeClientServiceRequests, subscribeAvailableProducts,
   createOrder, createServiceRequest, createReview,
@@ -222,6 +222,9 @@ export function ClientApp({ role }: { role: Role }) {
   const tables = tablesFeed.data
   const [orders, setOrders] = useState<Order[]>([])
   const [selectedTable, setSelectedTable] = useState<string>('')
+  // True si el enlace traía token de QR pero no corresponde a ninguna
+  // mesa: bloqueamos el acceso en vez de mostrar el selector de mesas.
+  const [invalidQr, setInvalidQr] = useState(false)
   const [cart, setCart] = useState<OrderItem[]>([])
   const sessionRestored = useRef(false)
   const [detail, setDetail] = useState<MenuItem | null>(null)
@@ -339,7 +342,9 @@ export function ClientApp({ role }: { role: Role }) {
         setSelectedTable(match.id)
         return
       }
-      // Token desconocido: seguimos el flujo normal en lugar de bloquear.
+      // Token desconocido: acceso bloqueado, sin selector de mesas.
+      setInvalidQr(true)
+      return
     }
 
     const saved = loadTableSession()
@@ -348,9 +353,6 @@ export function ClientApp({ role }: { role: Role }) {
     }
   }, [tables, tablesFeed.loading])
 
-  const selectTable = (table: TableInfo) => {
-    setSelectedTable(table.id)
-  }
 
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0)
   const cartTotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0)
@@ -463,17 +465,18 @@ export function ClientApp({ role }: { role: Role }) {
   const menuLoading = productsFeed.loading
 
   if (!selectedTable && tables.length > 0) {
+    // Sin mesa resuelta: nunca mostramos la lista de mesas (otro cliente
+    // podría entrar a mesas ajenas). Solo un aviso para escanear el QR.
     return <div className="client-bg"><div className="phone-app">
       <header className="client-header"><Logo /></header>
       <div className="client-page">
         <p className="eyebrow">BIENVENIDO</p>
-        <h1>Selecciona tu mesa</h1>
-        <p className="page-intro">Escanea el QR de tu mesa o elige el número para empezar a pedir.</p>
-        <div className="table-selector">
-          {tables.map((t) => <button key={t.id} className="table-select-btn" onClick={() => selectTable(t)}>
-            <strong>{t.number}</strong><span>{t.seats} asientos</span>
-          </button>)}
-        </div>
+        <h1>{invalidQr ? 'Este código no corresponde a ninguna mesa' : 'Escanea el QR de tu mesa'}</h1>
+        <p className="page-intro">
+          {invalidQr
+            ? 'El código escaneado ya no es válido o fue regenerado. Pide al personal un QR actualizado de tu mesa.'
+            : 'Apunta la cámara al código QR de tu mesa para abrir su carta. Cada mesa tiene su propio código.'}
+        </p>
       </div>
     </div></div>
   }
