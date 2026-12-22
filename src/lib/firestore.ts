@@ -44,6 +44,9 @@ function orderFromDoc(d: { id: string; data(): Record<string, unknown> }): Order
     acceptedAt: data.acceptedAt?.toMillis?.() ?? null,
     preparedAt: data.preparedAt?.toMillis?.() ?? null,
     deliveredAt: data.deliveredAt?.toMillis?.() ?? null,
+    paymentMethod: (data.paymentMethod as Order['paymentMethod']) ?? null,
+    paidAt: data.paidAt?.toMillis?.() ?? null,
+    cashShiftId: data.cashShiftId ?? '',
   }
 }
 
@@ -506,60 +509,80 @@ export async function createPayment(orderId: string, amount: number, method: Pay
  * el importe, verifica que el pedido no esté ya pagado, crea el
  * pago con ID determinista (cash_<orderId>) y actualiza el pedido.
  * Si el pedido ya tiene pago, la operación no hace nada.
+ *
+ * Si se pasan varios pedidos (cuenta consolidada de una mesa),
+ * TODOS se cobran en la MISMA transacción: un pago por pedido con
+ * ID determinista cash_<orderId> y cada pedido queda paid. Si
+ * alguno ya está cobrado, la operación entera no hace nada.
  */
-export async function registerCashPayment(orderId: string, method: 'cash' | 'yape' | 'other' = 'cash', reference = ''): Promise<void> {
+export async function registerCashPayment(
+  orderIds: string[],
+  method: 'cash' | 'yape' | 'other' = 'cash',
+  reference = '',
+  cashShiftId = '',
+): Promise<void> {
   const uid = auth.currentUser?.uid
   if (!uid) throw new Error('No hay usuario autenticado.')
+  if (orderIds.length === 0) return
   try {
     await runTransaction(db, async (tx) => {
-      const orderRef = doc(db, 'orders', orderId)
-      const paymentRef = doc(db, 'payments', `cash_${orderId}`)
-      const [orderSnap, existingPayment] = await Promise.all([
-        tx.get(orderRef),
-        tx.get(paymentRef),
+      // 1) Lecturas: pedidos, pagos previos, productos y mesas.
+      const orderRefs = orderIds.map((id) => doc(db, 'orders', id))
+      const paymentRefs = orderIds.map((id) => doc(db, 'payments', `cash_${id}`))
+      const [orderSnaps, paymentSnaps] = await Promise.all([
+        Promise.all(orderRefs.map((r) => tx.get(r))),
+        Promise.all(paymentRefs.map((r) => tx.get(r))),
       ])
-      if (!orderSnap.exists()) throw new Error('El pedido no existe.')
-      if (existingPayment.exists()) return // idempotente: ya cobrado
-      const order = orderFromDoc(orderSnap)
-      if (order.status === 'paid') throw new Error('Este pedido ya está pagado.')
 
-      // Calcular el importe desde los datos reales de /products
-      const productSnaps = await Promise.all(
-        [...new Set(order.items.map((i) => i.productId))].map((pid) => tx.get(doc(db, 'products', pid))),
-      )
+      const orders: Order[] = []
+      for (let i = 0; i < orderSnaps.length; i++) {
+        if (!orderSnaps[i].exists()) throw new Error('El pedido no existe.')
+        if (paymentSnaps[i].exists()) return // idempotente: ya cobrado
+        const order = orderFromDoc(orderSnaps[i])
+        if (order.status === 'paid') throw new Error('Este pedido ya está pagado.')
+        orders.push(order)
+      }
+
+      // Importes desde los datos reales de /products
+      const productIds = [...new Set(orders.flatMap((o) => o.items.map((i) => i.productId)))]
+      const productSnaps = await Promise.all(productIds.map((pid) => tx.get(doc(db, 'products', pid))))
       const prices = new Map<string, number>()
       productSnaps.forEach((s) => {
         if (s.exists()) prices.set(s.id, (s.data().price as number) ?? 0)
       })
-      const total = order.items.reduce((sum, i) => sum + (prices.get(i.productId) ?? 0) * i.quantity, 0)
 
-      // Lecturas antes de las escrituras (requisito de transacciones):
-      // mesa que se liberará con el cobro.
-      const tableRef = order.tableId ? doc(db, 'tables', order.tableId) : null
-      const tableSnap = tableRef ? await tx.get(tableRef) : null
+      // Mesas involucradas (se liberan al cerrar el cobro)
+      const tableIds = [...new Set(orders.map((o) => o.tableId).filter(Boolean))]
+      const tableRefs = tableIds.map((id) => doc(db, 'tables', id))
+      const tableSnaps = await Promise.all(tableRefs.map((r) => tx.get(r)))
 
-      tx.set(paymentRef, {
-        orderId,
-        clientId: order.clientId,
-        amount: total,
-        method,
-        status: 'paid',
-        reference: reference || (method === 'cash' ? 'Efectivo en caja' : method === 'yape' ? 'Yape en caja' : 'Pago registrado en caja'),
-        proofUrl: null,
-        verifiedBy: uid,
-        verifiedAt: serverTimestamp(),
-        createdAt: serverTimestamp(),
-      })
-      tx.update(orderRef, { status: 'paid' })
-
-      // Cierre de mesa atómico con el cobro: LIBRE y sin ticket activo
-      if (tableRef && tableSnap?.exists()) {
-        tx.update(tableRef, {
-          status: 'free',
-          activeTicketId: null,
-          updatedAt: serverTimestamp(),
+      // 2) Escrituras: pago + cierre de cada pedido, y liberación de mesas.
+      orders.forEach((order, i) => {
+        const total = order.items.reduce((sum, it) => sum + (prices.get(it.productId) ?? 0) * it.quantity, 0)
+        tx.set(paymentRefs[i], {
+          orderId: order.id,
+          clientId: order.clientId,
+          amount: total,
+          method,
+          status: 'paid',
+          reference: reference || (method === 'cash' ? 'Efectivo en caja' : method === 'yape' ? 'Yape en caja' : 'Pago registrado en caja'),
+          proofUrl: null,
+          verifiedBy: uid,
+          verifiedAt: serverTimestamp(),
+          createdAt: serverTimestamp(),
         })
-      }
+        tx.update(orderRefs[i], {
+          status: 'paid',
+          paymentMethod: method,
+          paidAt: serverTimestamp(),
+          cashShiftId,
+        })
+      })
+      tableRefs.forEach((ref, i) => {
+        if (tableSnaps[i]?.exists()) {
+          tx.update(ref, { status: 'free', activeTicketId: null, updatedAt: serverTimestamp() })
+        }
+      })
     })
   } catch (err) {
     if (err instanceof Error && err.message.includes('ya está pagado')) throw err

@@ -124,6 +124,9 @@ export interface Order {
   acceptedAt: number | null
   preparedAt: number | null
   deliveredAt: number | null
+  paymentMethod: 'cash' | 'yape' | 'other' | null
+  paidAt: number | null
+  cashShiftId: string
 }
 
 export interface Payment {

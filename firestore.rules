@@ -160,12 +160,16 @@ service cloud.firestore {
         && request.resource.data.status == 'delivered'
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'deliveredAt']);
 
-      // Caja: solo puede cerrar la cuenta (marcar pagado).
+      // Caja: solo puede cerrar la cuenta (marcar pagado), junto con
+      // el método de pago, la hora y el turno de caja que cobró.
       allow update: if hasRole('cashier')
         && isActiveStaff()
         && resource.data.status in ['delivered', 'pending_payment']
         && request.resource.data.status == 'paid'
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']);
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paymentMethod', 'paidAt', 'cashShiftId'])
+        && request.resource.data.paymentMethod in ['cash', 'yape', 'other']
+        && request.resource.data.paidAt == request.time
+        && request.resource.data.cashShiftId is string;
 
       allow update, delete: if isAdminLevel() && isActiveStaff();
     }
