@@ -1276,10 +1276,38 @@ function WaiterApp({ role }: { role: Role }) {
   const readyOrders = orders.filter((o) => o.status === 'ready')
   const activeOrders = orders.filter((o) => !['paid', 'cancelled', 'delivered'].includes(o.status))
 
-  const handleDeliver = async (orderId: string) => {
+  // Un bloque por mesa y ronda: los pedidos listos de la misma cuenta
+  // se consolidan en una sola tarjeta, salvo que estén separados más
+  // de 20 minutos (ronda nueva tras un cierre).
+  const readyGroups = useMemo(() => {
+    const byTable = new Map<string, Order[]>()
+    for (const o of readyOrders) {
+      const key = o.tableId || `sin-mesa-${o.id}`
+      const list = byTable.get(key) ?? []
+      list.push(o)
+      byTable.set(key, list)
+    }
+    const groups: { tableId: string; orders: Order[] }[] = []
+    for (const [tableId, list] of byTable) {
+      const sorted = [...list].sort((a, b) => a.createdAt - b.createdAt)
+      let round: Order[] = []
+      for (const o of sorted) {
+        if (round.length === 0 || o.createdAt - round[round.length - 1].createdAt <= 20 * 60000) {
+          round.push(o)
+        } else {
+          groups.push({ tableId, orders: round })
+          round = [o]
+        }
+      }
+      if (round.length > 0) groups.push({ tableId, orders: round })
+    }
+    return groups
+  }, [readyOrders])
+
+  const handleDeliverGroup = async (group: { orders: Order[] }) => {
     setActionError(null)
     try {
-      await updateOrderStatus(orderId, 'delivered')
+      for (const o of group.orders) await updateOrderStatus(o.id, 'delivered')
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Error al marcar la entrega.')
     }
@@ -1301,16 +1329,21 @@ function WaiterApp({ role }: { role: Role }) {
       <section className="waiter-heading"><div><p className="eyebrow">SERVICIO EN SALÓN</p><h1>Peticiones de clientes</h1><p>Recibe y atiende las solicitudes enviadas desde cada mesa.</p></div>
         <div className="waiter-stats"><article><span>PENDIENTES</span><strong>{requests.filter((r) => r.status === 'pending').length}</strong></article><article><span>EN CAMINO</span><strong>{requests.filter((r) => r.status === 'attending').length}</strong></article><article><span>PEDIDOS LISTOS</span><strong>{readyOrders.length}</strong></article></div>
       </section>
-      {readyOrders.length > 0 && <section className="request-feed" style={{ marginBottom: 15 }}>
+      {readyGroups.length > 0 && <section className="request-feed" style={{ marginBottom: 15 }}>
         <div className="feed-head"><div><i style={{ background: '#61905c' }} /><h2>Listos para entregar</h2><b>{readyOrders.length}</b></div><span>Cocina terminó estos pedidos</span></div>
-        {readyOrders.map((o) => {
-          const table = tables.find((t) => t.id === o.tableId)
-          return <article className="service-request" key={o.id} style={{ background: '#f2f8f0' }}>
+        {readyGroups.map((group) => {
+          const table = tables.find((t) => t.id === group.tableId)
+          return <article className="service-request" key={`${group.tableId}-${group.orders[0].id}`} style={{ background: '#f2f8f0' }}>
             <div className="request-table" style={{ background: '#587c53' }}><span>MESA</span><strong>{table?.number ?? '?'}</strong></div>
-            <div className="request-detail"><div><span className="request-state" style={{ background: '#e1efe2', color: '#4d8252' }}><i />Pedido listo</span><time><Icon name="clock" size={13} />{new Date(o.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</time></div><h3>#{o.id.slice(-4)} · Mesa {table?.number ?? '?'}</h3>
-            <ul className="request-items">{o.items.map((item, i) => <li key={i}><b>{item.quantity}×</b> {item.name}{item.note ? ` — ${item.note}` : ''}</li>)}</ul>
-            {o.notes && <p>"{o.notes}"</p>}</div>
-            <div className="request-actions"><button className="complete-request" onClick={() => handleDeliver(o.id)}><Icon name="check" /> Marcar entregado</button></div>
+            <div className="request-detail">
+              {group.orders.map((o) => <div key={o.id} style={{ marginBottom: 8 }}>
+                <div><span className="request-state" style={{ background: '#e1efe2', color: '#4d8252' }}><i />Pedido listo</span><time><Icon name="clock" size={13} />{new Date(o.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</time></div>
+                <h3>#{o.id.slice(-4)} · Mesa {table?.number ?? '?'}</h3>
+                <ul className="request-items">{o.items.map((item, i) => <li key={i}><b>{item.quantity}×</b> {item.name}{item.note ? ` — ${item.note}` : ''}</li>)}</ul>
+                {o.notes && <p>"{o.notes}"</p>}
+              </div>)}
+            </div>
+            <div className="request-actions"><button className="complete-request" onClick={() => handleDeliverGroup(group)}><Icon name="check" /> Marcar entregado{group.orders.length > 1 ? ` (${group.orders.length})` : ''}</button></div>
           </article>
         })}
       </section>}

@@ -274,6 +274,11 @@ export function ClientApp({ role }: { role: Role }) {
 
   useEffect(() => {
     if (!tableNumberReady || !selectedTableNumber) return
+    // Cambio de mesa: descarta el carrito de la mesa anterior ANTES de
+    // suscribirte, para no escribirlo por error en la mesa nueva.
+    cartLoaded.current = false
+    lastSyncedCart.current = ''
+    setCart([])
     // Recuperación: al abrir la mesa, Firestore manda lo guardado.
     return subscribeTableCart(
       selectedTableNumber,
@@ -350,7 +355,6 @@ export function ClientApp({ role }: { role: Role }) {
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0)
   const cartTotal = cart.reduce((sum, item) => sum + item.price * item.quantity, 0)
   const activeOrders = orders.filter((o) => !['paid', 'cancelled'].includes(o.status))
-  const latestActive = activeOrders[0]
   // Los pedidos guardados no traen precios: se calculan desde la carta.
   const savedPriceMap = useMemo(() => new Map(products.map((p) => [p.id, p.price])), [products])
   const orderTotal = (o: Order) => o.items.reduce((s, i) => s + (savedPriceMap.get(i.productId) ?? 0) * i.quantity, 0)
@@ -395,10 +399,13 @@ export function ClientApp({ role }: { role: Role }) {
       await createOrder(selectedTable, cart, orderNote.trim())
       // Primer pedido confirmado: recién aquí persistimos la sesión de
       // la mesa en este navegador. El carrito enviado se limpia de la
-      // nube (mesas/mesa_{numero}) para no duplicarlo al re-escanear.
+      // nube (mesas/mesa_{numero}) y del borrador local, para que no
+      // quede pegado al pasar a otra mesa.
       const table = tables.find((t) => t.id === selectedTable)
       if (table) saveTableSession(table.id, table.number)
       await clearTableCart(table?.number ?? selectedTableNumber).catch(() => {})
+      cartLoaded.current = false
+      lastSyncedCart.current = ''
       setCart([])
       setOrderNote('')
       setSent(false)
@@ -473,17 +480,6 @@ export function ClientApp({ role }: { role: Role }) {
 
   return <div className="client-bg"><div className="phone-app">
     <header className="client-header"><Logo /><button className="client-table"><span>MESA</span><strong>{formatTableNumber(selectedTableNumber)}</strong></button></header>
-    <button className={`orders-bar${tab === 'orders' ? ' active' : ''}`} onClick={() => setTab('orders')}>
-      <span className="orders-bar-icon"><Icon name="bag" size={16} /></span>
-      <span className="orders-bar-text">
-        <b>Mis pedidos</b>
-        <small>{latestActive
-          ? ORDER_STATUS_INFO[latestActive.status]?.[0] ?? latestActive.status
-          : cartCount > 0 ? `Carrito con ${cartCount} productos` : 'Sin pedidos activos'}</small>
-      </span>
-      {activeOrders.length > 0 && <em>{activeOrders.length}</em>}
-      <Icon name="arrow" size={14} />
-    </button>
     <div className="welcome"><div><p>Buenas,</p><h1>¿Qué se te antoja hoy?</h1></div><button aria-label="Solicitar atención" onClick={() => { setAttention(true); setAttentionSent(false) }} className="icon-button attention-bell"><Icon name="bell" /><span>Atención</span></button></div>
     {orderError && <div style={{ padding: '0 19px 10px' }}><ErrorBanner message={orderError} onClose={() => setOrderError(null)} /></div>}
     {tab === 'menu' && <>
@@ -522,7 +518,14 @@ export function ClientApp({ role }: { role: Role }) {
         <button className="client-submit" disabled={sendingReview || !rating || reviewText.trim().length < 3} onClick={handleSendReview}>{sendingReview ? 'Enviando…' : 'Enviar comentario privado'} <Icon name="arrow" /></button>
       </>}
     </div>}
-    <nav className="client-nav"><button className={tab === 'menu' ? 'active' : ''} onClick={() => setTab('menu')}><Icon name="grid" /><span>Menú</span></button><button className={tab === 'review' ? 'active' : ''} onClick={() => setTab('review')}><Icon name="message" /><span>Opinión</span></button></nav>
+    <nav className="client-nav" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
+      <button className={tab === 'menu' ? 'active' : ''} onClick={() => setTab('menu')}><Icon name="grid" /><span>Menú</span></button>
+      <button className={tab === 'orders' ? 'active' : ''} onClick={() => setTab('orders')} style={{ position: 'relative' }}>
+        <Icon name="bag" /><span>Mis pedidos</span>
+        {activeOrders.length > 0 && <em style={{ position: 'absolute', top: 6, right: '50%', marginRight: -22, background: '#d96141', color: '#fff', borderRadius: 9, minWidth: 17, height: 17, display: 'grid', placeItems: 'center', fontSize: 9, fontWeight: 800, fontStyle: 'normal', padding: '0 4px' }}>{activeOrders.length}</em>}
+      </button>
+      <button className={tab === 'review' ? 'active' : ''} onClick={() => setTab('review')}><Icon name="message" /><span>Opinión</span></button>
+    </nav>
     {cartCount > 0 && tab === 'menu' && <button className="cart-bar" onClick={() => setSent(true)}><span><b>{cartCount}</b> Ver mi pedido</span><strong>S/ {cartTotal.toFixed(2)} <Icon name="arrow" /></strong></button>}
     {detail && <DetailModal product={detail} onAdd={addToCart} onClose={() => setDetail(null)} />}
     {sent && <div className="modal-backdrop" onClick={() => setSent(false)}>
