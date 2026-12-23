@@ -48,7 +48,9 @@ export function subscribeReviewCycle(
     onData({ startedAt: (data.startedAt?.toMillis?.() ?? 0) || Date.now() })
   }, (err) => {
     console.error('[review_cycles] listener error:', err)
-    onError?.('No se pudo cargar el ciclo de reseñas.')
+    // Si las reglas aún no permiten leer el ciclo, el panel funciona
+    // degradado (indicador por defecto) en lugar de bloquearse.
+    onData(null)
   })
 }
 

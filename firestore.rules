@@ -417,6 +417,18 @@ service cloud.firestore {
     }
 
     // ============================================================
+    // CICLO DE RESEÑAS (30 días) — /review_cycles/{cycleId}
+    // Fecha de inicio del ciclo vigente de reseñas. Todo el personal
+    // lo lee para el indicador de días restantes; solo administración
+    // lo crea o actualiza.
+    // ============================================================
+
+    match /review_cycles/{cycleId} {
+      allow read: if isActiveStaff();
+      allow create, update, delete: if isAdminLevel() && isActiveStaff();
+    }
+
+    // ============================================================
     // DENEGACIÓN POR DEFECTO
     // ============================================================
 
