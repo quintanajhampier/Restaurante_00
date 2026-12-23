@@ -9,6 +9,8 @@ import { useFeed } from './lib/liveStore'
 import { formatTableNumber } from './ClientApp'
 import { Toast, useToast } from './components/Toast'
 import { subscribeReportCycle, daysRemaining, CYCLE_WARN_DAYS, archiveCycleData, startNewCycle, type ReportCycle } from './lib/reportCycle'
+import { subscribeReviewCycle, reviewDaysRemaining, REVIEW_CYCLE_WARN_DAYS, archiveReviewsBefore, startNewReviewCycle, type ReviewCycle } from './lib/reviewCycle'
+import { downloadReviewsTxt, generateReviewsPdf } from './lib/reviewExports'
 import { generateReportPdf } from './lib/reportPdf'
 import { generateExpensePdf } from './lib/expensePdf'
 import type { IconName, Role, MenuItem, Category, TableInfo, Order, ServiceRequest, Payment, Expense, Review, AttendanceRecord, Employee, ExpenseCategory, ReviewKind, TableCart } from './types'
@@ -22,7 +24,7 @@ import {
   updateOrderStatus, updateServiceRequestStatus,
   subscribePayments, verifyPayment, registerCashPayment,
   subscribeExpenses, createExpense, deleteExpense,
-  subscribeReviews,
+  subscribeReviews, setReviewRead, deleteReview,
   subscribeEmployees, subscribeAttendance, updateEmployeeStatus,
   subscribeTableCarts, clearTableCart,
 } from './lib/firestore'
@@ -1048,18 +1050,115 @@ function ReportsView() {
   </div>
 }
 
+function ReviewDetailModal({ review, onClose, onToggleRead }: {
+  review: Review
+  onClose: () => void
+  onToggleRead: (id: string, isRead: boolean) => void
+}) {
+  const kindLabel = new Map<string, string>(REVIEW_KINDS.map((k) => [k.id, k.name]))
+  return <div className="review-modal-backdrop" onClick={onClose}>
+    <div className="review-modal" onClick={(e) => e.stopPropagation()}>
+      <div className="review-modal-head">
+        <div>
+          <p className="eyebrow">RESEÑA PRIVADA</p>
+          <h2>{kindLabel.get(review.kind) ?? review.kind}</h2>
+        </div>
+        <button className="icon-button" onClick={onClose}><Icon name="close" size={14} /></button>
+      </div>
+      <div className="review-modal-meta">
+        <div><span>MESA</span><strong>{review.tableNumber || '—'}</strong></div>
+        <div><span>PUNTUACIÓN</span><strong className="review-stars">{'★'.repeat(review.rating)}{'☆'.repeat(5 - review.rating)}</strong></div>
+        <div><span>FECHA</span><strong>{new Date(review.createdAt).toLocaleString('es-PE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</strong></div>
+        <div><span>ESTADO INTERNO</span><strong>{review.status === 'resuelto' ? 'Resuelto' : review.status === 'en_revision' ? 'En revisión' : 'Pendiente'}</strong></div>
+      </div>
+      <p className="review-modal-message">"{review.message}"</p>
+      <div className="review-modal-actions">
+        <button className="primary" onClick={() => { onToggleRead(review.id, !review.isRead); onClose() }}>
+          {review.isRead ? 'Marcar como no leído' : 'Marcar como leído'}
+        </button>
+        <button className="ghost" onClick={onClose}>Cerrar</button>
+      </div>
+    </div>
+  </div>
+}
+
 function ReviewsView() {
   const [reviews, setReviews] = useState<Review[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  // Filtros por el tipo de comentario que eligió el cliente (misma
-  // lista que ve el comensal al opinar), no por estado interno.
   const [filter, setFilter] = useState<'all' | ReviewKind>('all')
+  const [viewing, setViewing] = useState<Review | null>(null)
+  const [deleting, setDeleting] = useState<Review | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [cycle, setCycle] = useState<ReviewCycle | null>(null)
+  const [archiving, setArchiving] = useState(false)
 
   useEffect(() => subscribeReviews((items) => { setReviews(items); setLoading(false) }, setError), [])
+  useEffect(() => subscribeReviewCycle(setCycle, setError), [])
 
-  const filtered = filter === 'all' ? reviews : reviews.filter((r) => r.kind === filter)
   const kindLabel = new Map<string, string>(REVIEW_KINDS.map((k) => [k.id, k.name]))
+  const filtered = filter === 'all' ? reviews : reviews.filter((r) => r.kind === filter)
+  const unreadCount = filtered.filter((r) => !r.isRead).length
+
+  // Agrupar por fecha (más recientes arriba ya viene del orden del listener)
+  const grouped = useMemo(() => {
+    const groups = new Map<string, Review[]>()
+    for (const r of filtered) {
+      const key = new Date(r.createdAt).toLocaleDateString('es-PE', { day: '2-digit', month: '2-digit', year: 'numeric' })
+      const list = groups.get(key) ?? []
+      list.push(r)
+      groups.set(key, list)
+    }
+    return [...groups.entries()]
+  }, [filtered])
+
+  const handleToggleRead = async (id: string, isRead: boolean) => {
+    setReviews((prev) => prev.map((r) => r.id === id ? { ...r, isRead } : r))
+    try {
+      await setReviewRead(id, isRead)
+    } catch (err) {
+      console.error('[reviews] marcar leído falló:', err)
+      setReviews((prev) => prev.map((r) => r.id === id ? { ...r, isRead: !isRead } : r))
+      setError('No se pudo actualizar el estado de lectura de la reseña.')
+    }
+  }
+
+  const handleDelete = async () => {
+    if (!deleting) return
+    setBusy(true)
+    try {
+      await deleteReview(deleting.id)
+      setReviews((prev) => prev.filter((r) => r.id !== deleting.id))
+      setDeleting(null)
+    } catch (err) {
+      console.error('[reviews] eliminar falló:', err)
+      setError('No se pudo eliminar la reseña. Revisa tu conexión e inténtalo de nuevo.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // Ciclo de 30 días: al cumplirse, archiva las reseñas del ciclo
+  // anterior e inicia el nuevo ciclo.
+  const remaining = reviewDaysRemaining(cycle)
+  const cycleExpired = cycle !== null && remaining === 0
+  useEffect(() => {
+    if (!cycleExpired || archiving) return
+    let cancelled = false
+    setArchiving(true)
+    const cycleStart = cycle!.startedAt
+    void (async () => {
+      try {
+        await archiveReviewsBefore(cycleStart)
+      } catch (err) {
+        console.error('[review_cycles] archivo del ciclo anterior falló:', err)
+      } finally {
+        if (!cancelled) await startNewReviewCycle().catch(() => {})
+        if (!cancelled) setArchiving(false)
+      }
+    })()
+    return () => { cancelled = true }
+  }, [cycleExpired, archiving, cycle])
 
   return <div className="module-view">
     <div className="module-toolbar">
@@ -1067,20 +1166,55 @@ function ReviewsView() {
         <button className={`filter-button ${filter === 'all' ? 'active' : ''}`} style={filter === 'all' ? { background: '#2a2d28', color: 'white', borderColor: '#2a2d28' } : {}} onClick={() => setFilter('all')}>Todas <b>{reviews.length}</b></button>
         {REVIEW_KINDS.map((k) => <button key={k.id} className={`filter-button ${filter === k.id ? 'active' : ''}`} style={filter === k.id ? { background: '#2a2d28', color: 'white', borderColor: '#2a2d28' } : {}} onClick={() => setFilter(k.id)}>{k.name} <b>{reviews.filter((r) => r.kind === k.id).length}</b></button>)}
       </div>
+      <div style={{ display: 'flex', gap: 8 }}>
+        <button className="primary" onClick={() => downloadReviewsTxt(filtered)}><Icon name="download" size={14} /> Descargar comentarios</button>
+        <button className="primary" onClick={() => generateReviewsPdf(filtered)}><Icon name="download" size={14} /> Descargar PDF</button>
+      </div>
+    </div>
+    {remaining <= REVIEW_CYCLE_WARN_DAYS && <div className="cycle-banner">
+      <div>
+        <strong>Aviso:</strong> Las reseñas de este ciclo se eliminarán automáticamente en {remaining} día{remaining === 1 ? '' : 's'}. Descarga los comentarios antes del reinicio.
+      </div>
+      <button className="cycle-banner-button" onClick={() => downloadReviewsTxt(reviews)}><Icon name="download" size={14} /> Descargar antes de borrar</button>
+    </div>}
+    <div className="cycle-indicator">
+      <Icon name="clock" size={12} /> Ciclo de reseñas: {remaining} día{remaining === 1 ? '' : 's'} para el borrado automático · {unreadCount} sin leer
     </div>
     <ErrorBanner message={error} onClose={() => setError(null)} />
     {loading ? <div className="loading-state"><div className="login-spinner"/><p>Cargando reseñas…</p></div> :
+    filtered.length === 0 ? <div className="empty-state"><p>No hay reseñas {filter === 'all' ? '' : 'de este tipo'}. Las que envíen los clientes aparecerán aquí en tiempo real.</p></div> :
     <div className="table-card">
-      <div className="data-row data-head" style={{ gridTemplateColumns: '1.2fr .6fr 2.2fr .8fr' }}><span>TIPO</span><span>MESA</span><span>MENSAJE</span><span>ESTADO</span></div>
-      {filtered.length === 0 ? <div className="empty-state"><p>No hay reseñas {filter === 'all' ? '' : 'de este tipo'}. Las que envíen los clientes aparecerán aquí en tiempo real.</p></div> :
-      filtered.map((r) => <div className="data-row" key={r.id} style={{ gridTemplateColumns: '1.2fr .6fr 2.2fr .8fr' }}>
-        <span className="product-cell"><span><strong>{kindLabel.get(r.kind) ?? r.kind}</strong><small className="review-stars">{'★'.repeat(r.rating)}</small></span></span>
-        <span style={{ fontSize: 14, lineHeight: 1.5 }}>{r.tableNumber || '—'}</span>
-        <span style={{ fontSize: 14, lineHeight: 1.5, whiteSpace: 'normal' }}>"{r.message}"</span>
-        <span>{r.status === 'pendiente'
-          ? <small style={{ fontSize: 13 }}>{new Date(r.createdAt).toLocaleDateString('es-PE', { day: '2-digit', month: '2-digit', year: 'numeric' })}</small>
-          : <span className={`status-badge ${r.status === 'resuelto' ? 'ready' : 'prep'}`}><i/>{r.status === 'resuelto' ? 'Resuelto' : 'En revisión'}</span>}</span>
+      <div className="data-row data-head" style={{ gridTemplateColumns: '1.2fr .6fr 2.2fr .7fr .5fr' }}><span>TIPO</span><span>MESA</span><span>MENSAJE</span><span>ESTADO</span><span></span></div>
+      {grouped.map(([dateKey, items]) => <div key={dateKey}>
+        <div className="review-date-head">{dateKey}</div>
+        {items.map((r) => <div className="data-row" key={r.id} style={{ gridTemplateColumns: '1.2fr .6fr 2.2fr .7fr .5fr', opacity: r.isRead ? 1 : 1 }}>
+          <span className="product-cell"><span><strong>{kindLabel.get(r.kind) ?? r.kind}</strong><small className="review-stars">{'★'.repeat(r.rating)}</small></span></span>
+          <span style={{ fontSize: 14, lineHeight: 1.5 }}>{r.tableNumber || '—'}</span>
+          <span style={{ fontSize: 14, lineHeight: 1.5, whiteSpace: 'normal' }}>"{r.message}"</span>
+          <span>
+            {!r.isRead
+              ? <span className="status-badge new" style={{ cursor: 'pointer' }} onClick={() => handleToggleRead(r.id, true)}><i />No leído</span>
+              : <span className="status-badge delivered" style={{ cursor: 'pointer' }} onClick={() => handleToggleRead(r.id, false)}>Leído</span>}
+          </span>
+          <div className="row-actions">
+            <button className="icon-button" title="Ver" onClick={() => setViewing(r)}><Icon name="search" size={14} /></button>
+            <button className="icon-button" title="Eliminar" onClick={() => setDeleting(r)}><Icon name="trash" size={14} /></button>
+          </div>
+        </div>)}
       </div>)}
+    </div>}
+    {viewing && <ReviewDetailModal review={viewing} onClose={() => setViewing(null)} onToggleRead={handleToggleRead} />}
+    {deleting && <div className="review-modal-backdrop" onClick={() => !busy && setDeleting(null)}>
+      <div className="review-modal" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
+        <div className="review-modal-head">
+          <div><p className="eyebrow">CONFIRMACIÓN</p><h2>¿Estás seguro de eliminar esta reseña?</h2></div>
+        </div>
+        <p className="review-modal-message">Esta acción no se puede deshacer. La reseña de la mesa {deleting.tableNumber || '—'} se borrará permanentemente.</p>
+        <div className="review-modal-actions">
+          <button className="ghost" onClick={() => setDeleting(null)}>Cancelar</button>
+          <button className="primary danger" disabled={busy} onClick={handleDelete}>{busy ? 'Eliminando…' : 'Eliminar'}</button>
+        </div>
+      </div>
     </div>}
   </div>
 }

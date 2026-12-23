@@ -709,6 +709,7 @@ export function subscribeReviews(onData: (reviews: Review[]) => void, onError?: 
           status: data.status ?? 'pendiente',
           adminResponse: data.adminResponse ?? null,
           solution: data.solution ?? null,
+          isRead: data.isRead ?? false,
           createdAt: data.createdAt?.toMillis?.() ?? 0,
           updatedAt: data.updatedAt?.toMillis?.() ?? null,
         }
@@ -746,6 +747,15 @@ export async function createReview(tableNumber: string, kind: ReviewKind, rating
     if (code === 'permission-denied') throw new Error('Permisos insuficientes para enviar la reseña.')
     throw err instanceof Error ? err : new Error('Error al enviar la reseña.')
   }
+}
+
+/** Marca una reseña como leída o no leída (administración). */
+export async function setReviewRead(id: string, isRead: boolean): Promise<void> {
+  await updateDoc(doc(db, 'reviews', id), { isRead, updatedAt: serverTimestamp() })
+}
+
+export async function deleteReview(id: string): Promise<void> {
+  await deleteDoc(doc(db, 'reviews', id))
 }
 
 // ------------------------------------------------------------------

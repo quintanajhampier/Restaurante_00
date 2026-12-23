@@ -250,6 +250,7 @@ export interface Review {
   status: ReviewStatus
   adminResponse: string | null
   solution: string | null
+  isRead: boolean
   createdAt: number
   updatedAt?: number | null
 }

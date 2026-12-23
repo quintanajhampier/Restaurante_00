@@ -503,3 +503,27 @@
 .reviews-card .product-cell strong { font-size: 13px; }
 .reviews-card .product-cell small { max-width: none; }
 .reviews-card .data-head span { font-size: 10px; }
+
+/* ============================================================
+   RESEÑAS PRIVADAS — modal de detalle, agrupación por fecha
+   ============================================================ */
+
+.review-modal-backdrop { position: fixed; inset: 0; background: #20231f99; backdrop-filter: blur(2px); z-index: 80; display: grid; place-items: center; padding: 20px; }
+.review-modal { background: #fbfaf6; border-radius: 16px; padding: 22px; width: min(100%, 560px); box-shadow: 0 24px 60px #20231f40; max-height: 90vh; overflow: auto; animation: reviewModalIn .18s ease-out; }
+@keyframes reviewModalIn { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: none; } }
+.review-modal-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
+.review-modal-head h2 { font: 800 19px Manrope; letter-spacing: -.4px; margin: 2px 0 0; }
+.review-modal-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.review-modal-meta div { background: #f2f1e9; border: 1px solid #e2e1d8; border-radius: 10px; padding: 8px 10px; }
+.review-modal-meta span { display: block; font-size: 8px; letter-spacing: 1px; color: #8a897f; font-weight: 800; }
+.review-modal-meta strong { font-size: 12px; }
+.review-modal-message { font-size: 13px; line-height: 1.6; color: #33352e; background: #fff; border: 1px solid #e2e1d8; border-radius: 12px; padding: 14px; white-space: pre-wrap; margin: 0 0 16px; }
+.review-modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.review-modal-actions .ghost { background: none; border: 1px solid #d7d7cf; border-radius: 10px; padding: 10px 16px; font-size: 12px; cursor: pointer; color: #55584f; }
+.review-modal-actions .ghost:hover { background: #eeece4; }
+.review-modal-actions .danger { background: #b44f35; }
+.review-modal-actions .danger:hover { background: #9a4028; }
+.review-modal-actions .primary { background: #2a2d28; color: #fff; border: 0; border-radius: 10px; padding: 10px 16px; font-size: 12px; font-weight: 700; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.review-date-head { font: 800 10px Manrope; letter-spacing: 1.2px; color: #8a897f; padding: 14px 18px 6px; border-bottom: 1px solid #eeede6; text-transform: uppercase; }
+.review-modal-actions button:disabled { opacity: .6; cursor: wait; }
+@media (prefers-reduced-motion: reduce) { .review-modal { animation: none; } }
