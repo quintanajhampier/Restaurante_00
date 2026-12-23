@@ -333,6 +333,14 @@
 .cycle-banner-button { flex: none; display: inline-flex; align-items: center; gap: 6px; border: 0; background: #d19b2e; color: #fff; border-radius: 9px; padding: 9px 14px; font-size: 11px; font-weight: 700; cursor: pointer; white-space: nowrap; }
 .cycle-banner-button:hover { background: #b9871f; }
 
+/* Recorte visual de textos largos en las filas de datos */
+.cell-truncate { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Detalle de gasto: fila etiqueta / valor */
+.expense-detail-row { display: flex; justify-content: space-between; gap: 16px; font-size: 12px; padding: 7px 0; border-bottom: 1px solid #efece4; }
+.expense-detail-row span { color: #8a897f; flex: none; }
+.expense-detail-row strong { text-align: right; word-break: break-word; }
+
 @media (max-width: 1100px) {
   .report-strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; padding: 14px 12px; }
   .report-strip > div { min-width: 0; border-right: 0; padding-right: 0; }

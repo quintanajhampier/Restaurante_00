@@ -10,6 +10,7 @@ import { formatTableNumber } from './ClientApp'
 import { Toast, useToast } from './components/Toast'
 import { subscribeReportCycle, daysRemaining, CYCLE_WARN_DAYS, archiveCycleData, startNewCycle, type ReportCycle } from './lib/reportCycle'
 import { generateReportPdf } from './lib/reportPdf'
+import { generateExpensePdf } from './lib/expensePdf'
 import type { IconName, Role, MenuItem, Category, TableInfo, Order, ServiceRequest, Payment, Expense, Review, AttendanceRecord, Employee, ExpenseCategory, ReviewKind, TableCart } from './types'
 import { MENU_CATEGORIES, REVIEW_KINDS } from './types'
 import { ROLE_LABELS } from './types'
@@ -563,39 +564,130 @@ function QrModal({ table, link, onClose }: { table: TableInfo; link: string; onC
 // MÓDULOS ADMINISTRATIVOS REALES
 // ==================================================================
 
+const RANGE_LABELS: Record<'day' | 'week' | 'month', string> = {
+  day: 'Hoy', week: 'Esta semana', month: 'Este mes',
+}
+
 function ExpensesView() {
   const { data: expenses, loading, error } = useFeed('expenses')
   const [showForm, setShowForm] = useState(false)
+  const [range, setRange] = useState<'day' | 'week' | 'month'>('month')
+  const [viewing, setViewing] = useState<Expense | null>(null)
+  const [deleting, setDeleting] = useState<Expense | null>(null)
 
-  const today = startOfToday()
-  const week = startOfWeek()
-  const month = startOfMonth()
-  const total = (from: number) => expenses.filter((e) => e.createdAt >= from).reduce((s, e) => s + e.total, 0)
+  const from = range === 'day' ? startOfToday() : range === 'week' ? startOfWeek() : startOfMonth()
+  const inRange = expenses.filter((e) => e.createdAt >= from)
+  const total = inRange.reduce((s, e) => s + e.total, 0)
+
+  const downloadPdf = () => {
+    generateExpensePdf({
+      rangeLabel: RANGE_LABELS[range],
+      totalLabel: 'Gastos del período',
+      total: fmtMoney(total),
+      expenses: [...inRange].sort((a, b) => b.createdAt - a.createdAt).map((e) => ({
+        date: e.date,
+        item: e.ingredient || e.description || '—',
+        supplier: e.supplier || '—',
+        quantity: e.quantity || '—',
+        total: fmtMoney(e.total),
+      })),
+    })
+  }
 
   return <div className="module-view">
     <div className="module-toolbar">
       <div className="summary-pills">
-        <span><i className="free"/>Hoy {fmtMoney(total(today))}</span>
-        <span><i className="busy"/>Semana {fmtMoney(total(week))}</span>
-        <span><i className="busy"/>Mes {fmtMoney(total(month))}</span>
+        {(['day', 'week', 'month'] as const).map((r) => <button key={r} className={`filter-button ${range === r ? 'active' : ''}`} style={range === r ? { background: '#2a2d28', color: 'white', borderColor: '#2a2d28' } : {}} onClick={() => setRange(r)}>
+          {RANGE_LABELS[r]}
+        </button>)}
       </div>
-      <button className="primary" onClick={() => setShowForm(true)}><Icon name="plus"/> Nuevo registro</button>
+      <div style={{ display: 'flex', gap: 10 }}>
+        <button className="secondary" onClick={downloadPdf}><Icon name="download"/> Descargar PDF</button>
+        <button className="primary" onClick={() => setShowForm(true)}><Icon name="plus"/> Nuevo registro</button>
+      </div>
+    </div>
+    <div className="report-strip" style={{ marginBottom: 14 }}>
+      <div><span>{`GASTOS · ${RANGE_LABELS[range].toUpperCase()}`}</span><strong style={{ color: '#b44f35' }}>{fmtMoney(total)}</strong></div>
+      <div><span>REGISTROS</span><strong>{inRange.length}</strong></div>
     </div>
     <ErrorBanner message={error} onClose={() => {}} />
     {loading ? <div className="loading-state"><div className="login-spinner"/><p>Cargando gastos…</p></div> :
     <div className="table-card">
-      <div className="data-row data-head" style={{ gridTemplateColumns: '1fr 1.4fr 1fr .8fr .8fr 40px' }}><span>FECHA</span><span>INGREDIENTE / INSUMO</span><span>PROVEEDOR</span><span>CANTIDAD</span><span>TOTAL</span><span></span></div>
-      {expenses.length === 0 ? <div className="empty-state"><p>No hay gastos registrados. Usa "Nuevo registro" para agregar el primero.</p></div> :
-      expenses.map((e) => <div className="data-row" key={e.id} style={{ gridTemplateColumns: '1fr 1.4fr 1fr .8fr .8fr 40px' }}>
+      <div className="data-row data-head" style={{ gridTemplateColumns: '1fr 1.4fr 1fr .8fr .8fr 80px' }}><span>FECHA</span><span>INGREDIENTE / INSUMO</span><span>PROVEEDOR</span><span>CANTIDAD</span><span>TOTAL</span><span></span></div>
+      {inRange.length === 0 ? <div className="empty-state"><p>No hay gastos en este período. Usa "Nuevo registro" para agregar el primero.</p></div> :
+      inRange.map((e) => <div className="data-row" key={e.id} style={{ gridTemplateColumns: '1fr 1.4fr 1fr .8fr .8fr 80px' }}>
         <span>{e.date}</span>
-        <span className="product-cell"><span><strong>{e.ingredient}</strong><small>{e.description}</small></span></span>
-        <span>{e.supplier}</span>
+        <span className="product-cell"><span><strong className="cell-truncate">{e.ingredient}</strong><small className="cell-truncate">{e.description}</small></span></span>
+        <span className="cell-truncate">{e.supplier}</span>
         <span>{e.quantity}</span>
         <strong>{fmtMoney(e.total)}</strong>
-        <div className="row-actions"><button className="icon-button" onClick={() => { if (confirm('¿Eliminar este registro de gasto?')) deleteExpense(e.id) }}><Icon name="trash" size={14}/></button></div>
+        <div className="row-actions">
+          <button className="icon-button" title="Ver" onClick={() => setViewing(e)}><Icon name="search" size={14}/></button>
+          <button className="icon-button" title="Eliminar" onClick={() => setDeleting(e)}><Icon name="trash" size={14}/></button>
+        </div>
       </div>)}
     </div>}
     {showForm && <ExpenseForm onClose={() => setShowForm(false)} />}
+    {viewing && <ExpenseDetailModal expense={viewing} onClose={() => setViewing(null)} />}
+    {deleting && <ConfirmDeleteModal expense={deleting} onClose={() => setDeleting(null)} />}
+  </div>
+}
+
+function ExpenseDetailModal({ expense, onClose }: { expense: Expense; onClose: () => void }) {
+  const rows: [string, string][] = [
+    ['Fecha de compra', expense.date],
+    ['Categoría', expense.category],
+    ['Ingrediente / insumo', expense.ingredient || '—'],
+    ['Descripción', expense.description || '—'],
+    ['Proveedor', expense.supplier || '—'],
+    ['Cantidad', expense.quantity || '—'],
+    ['Costo unitario', expense.unitCost ? fmtMoney(expense.unitCost) : '—'],
+  ]
+  return <div className="modal-backdrop" onClick={onClose}>
+    <div className="product-form-modal" onClick={(e) => e.stopPropagation()}>
+      <div className="form-modal-head"><h2>Detalle del gasto</h2><button className="modal-close" onClick={onClose}><Icon name="close" size={18}/></button></div>
+      <div className="form-modal-body">
+        {rows.map(([label, value]) => <div key={label} className="expense-detail-row">
+          <span>{label}</span><strong>{value}</strong>
+        </div>)}
+        <div className="expense-detail-row"><span>Total</span><strong style={{ color: '#b44f35' }}>{fmtMoney(expense.total)}</strong></div>
+        {expense.photoUrl && <>
+          <label className="form-field"><span>Foto de la lista de compras / boleta</span>
+            <img src={expense.photoUrl} alt="Boleta del gasto" style={{ width: '100%', borderRadius: 12, border: '1px solid #e0dfd7' }}/>
+          </label>
+        </>}
+      </div>
+      <div className="form-modal-foot">
+        <button className="primary" onClick={onClose}>Cerrar</button>
+      </div>
+    </div>
+  </div>
+}
+
+function ConfirmDeleteModal({ expense, onClose }: { expense: Expense; onClose: () => void }) {
+  const [deleting, setDeleting] = useState(false)
+  const handleDelete = async () => {
+    setDeleting(true)
+    try {
+      await deleteExpense(expense.id)
+      onClose()
+    } finally {
+      setDeleting(false)
+    }
+  }
+  return <div className="modal-backdrop" onClick={onClose}>
+    <div className="product-form-modal" style={{ maxWidth: 380 }} onClick={(e) => e.stopPropagation()}>
+      <div className="form-modal-head"><h2>Eliminar gasto</h2><button className="modal-close" onClick={onClose}><Icon name="close" size={18}/></button></div>
+      <div className="form-modal-body">
+        <p style={{ fontSize: 12, lineHeight: 1.5, margin: 0 }}>¿Estás seguro de eliminar este gasto?<br/>
+          <strong>{expense.ingredient || expense.description || 'Registro'} · {fmtMoney(expense.total)}</strong>
+        </p>
+      </div>
+      <div className="form-modal-foot">
+        <button className="secondary" onClick={onClose}>Cancelar</button>
+        <button className="primary" style={{ background: '#b44f35' }} disabled={deleting} onClick={handleDelete}>{deleting ? 'Eliminando…' : 'Eliminar'}</button>
+      </div>
+    </div>
   </div>
 }
 
@@ -607,17 +699,60 @@ function ExpenseForm({ onClose }: { onClose: () => void }) {
   const [quantity, setQuantity] = useState('')
   const [unitCost, setUnitCost] = useState(0)
   const [total, setTotal] = useState(0)
+  const [totalEdited, setTotalEdited] = useState(false)
   const [category, setCategory] = useState<ExpenseCategory>('ingredientes')
+  const [photoUrl, setPhotoUrl] = useState('')
+  const [photoPublicId, setPhotoPublicId] = useState('')
+  const [uploading, setUploading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
+
+  // Extracts the numeric value from free-text input: "25 kg" -> 25,
+  // "S/ 12.50" -> 12.5, "5 UND" -> 5.
+  const parseQuantityNumber = (raw: string): number => {
+    const match = raw.replace(',', '.').match(/\d+(?:\.\d+)?/)
+    return match ? parseFloat(match[0]) : 0
+  }
+
+  const quantityNumber = parseQuantityNumber(quantity)
+  const autoTotal = quantityNumber * (unitCost || 0)
+
+  // Total recalculado en vivo; solo se congela si el usuario lo edita
+  // a mano (una nueva cantidad o costo lo vuelve a recalcular).
+  useEffect(() => {
+    if (!totalEdited) setTotal(autoTotal)
+  }, [autoTotal, totalEdited])
+
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    setUploading(true)
+    setError(null)
+    try {
+      const { uploadExpenseImage } = await import('./lib/storage')
+      const result = await uploadExpenseImage(file)
+      setPhotoUrl(result.url)
+      setPhotoPublicId(result.publicId)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error al subir la foto.')
+    } finally {
+      setUploading(false)
+    }
+  }
 
   const handleSave = async () => {
     setError(null)
-    if (!ingredient.trim()) { setError('El ingrediente o insumo es obligatorio.'); return }
-    if (total <= 0) { setError('El total debe ser mayor a cero.'); return }
+    // Con foto adjunta, el gasto se guarda como boleta: los demás
+    // campos son opcionales. Sin foto, el ingrediente y el total
+    // siguen siendo obligatorios.
+    if (!photoUrl) {
+      if (!ingredient.trim()) { setError('El ingrediente o insumo es obligatorio (o adjunta la foto de la boleta).'); return }
+      if (total <= 0) { setError('El total debe ser mayor a cero.'); return }
+    }
     setSaving(true)
     try {
-      await createExpense({ date, description: description.trim(), supplier: supplier.trim(), ingredient: ingredient.trim(), quantity: quantity.trim(), unitCost, total, category })
+      await createExpense({ date, description: description.trim(), supplier: supplier.trim(), ingredient: ingredient.trim(), quantity: quantity.trim(), unitCost, total, category, photoUrl, photoPublicId })
       onClose()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error al guardar el gasto.')
@@ -642,7 +777,7 @@ function ExpenseForm({ onClose }: { onClose: () => void }) {
             </select>
           </label>
         </div>
-        <label className="form-field"><span>Ingrediente o insumo</span><input value={ingredient} onChange={(e) => setIngredient(e.target.value)} placeholder="Ej. Arroz superior"/></label>
+        <label className="form-field"><span>Ingrediente o insumo {photoUrl && <em style={{ fontStyle: 'normal', fontWeight: 400, color: '#999' }}>(opcional con foto)</em>}</span><input value={ingredient} onChange={(e) => setIngredient(e.target.value)} placeholder="Ej. Arroz superior"/></label>
         <label className="form-field"><span>Descripción (opcional)</span><textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Detalle de la compra…"/></label>
         <div className="form-row">
           <label className="form-field"><span>Proveedor</span><input value={supplier} onChange={(e) => setSupplier(e.target.value)} placeholder="Ej. Mercado Central"/></label>
@@ -650,13 +785,26 @@ function ExpenseForm({ onClose }: { onClose: () => void }) {
         </div>
         <div className="form-row">
           <label className="form-field"><span>Costo unitario (S/)</span><input type="number" step="0.01" min="0" value={unitCost} onChange={(e) => setUnitCost(parseFloat(e.target.value) || 0)}/></label>
-          <label className="form-field"><span>Total (S/)</span><input type="number" step="0.01" min="0" value={total} onChange={(e) => setTotal(parseFloat(e.target.value) || 0)}/></label>
+          <label className="form-field"><span>Total (S/) — calculado automáticamente</span>
+            <input type="number" step="0.01" min="0" value={total} onChange={(e) => { setTotalEdited(true); setTotal(parseFloat(e.target.value) || 0) }}/>
+          </label>
         </div>
+        {quantityNumber > 0 && unitCost > 0 && !totalEdited && <p style={{ fontSize: 10, color: '#5f8b53', margin: 0 }}>{quantityNumber} × {fmtMoney(unitCost)} = {fmtMoney(autoTotal)}</p>}
+        <label className="form-field"><span>Foto de la lista de compras / boleta (opcional)</span>
+          <div className="image-upload-area">
+            {photoUrl && <img src={photoUrl} className="image-preview" />}
+            <input ref={fileRef} type="file" accept="image/jpeg,image/jpg,image/png,image/webp" onChange={handlePhotoUpload} style={{ display: 'none' }} />
+            <button type="button" className="secondary" onClick={() => fileRef.current?.click()} disabled={uploading}>
+              {uploading ? 'Subiendo…' : photoUrl ? 'Cambiar foto' : 'Subir o tomar foto (JPG, PNG, WebP · máx. 5 MB)'}
+            </button>
+          </div>
+        </label>
+        {photoUrl && <p style={{ fontSize: 10, color: '#5f8b53', margin: 0 }}>Foto adjunta: puedes guardar solo con la boleta; los demás campos quedan opcionales.</p>}
         {error && <div className="login-error">{error}</div>}
       </div>
       <div className="form-modal-foot">
         <button className="secondary" onClick={onClose}>Cancelar</button>
-        <button className="primary" onClick={handleSave} disabled={saving}>{saving ? 'Guardando…' : 'Guardar gasto'}</button>
+        <button className="primary" onClick={handleSave} disabled={saving || uploading}>{saving ? 'Guardando…' : 'Guardar gasto'}</button>
       </div>
     </div>
   </div>
@@ -735,10 +883,6 @@ function EmployeesView() {
     </div>
     </>}
   </div>
-}
-
-const RANGE_LABELS: Record<'day' | 'week' | 'month', string> = {
-  day: 'Hoy', week: 'Esta semana', month: 'Este mes',
 }
 
 const RANGE_PERIODS: Record<'day' | 'week' | 'month', string> = {

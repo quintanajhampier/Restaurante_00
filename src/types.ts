@@ -195,6 +195,8 @@ export interface Expense {
   unitCost: number
   total: number
   category: ExpenseCategory
+  photoUrl: string
+  photoPublicId: string
   createdAt: number
 }
 

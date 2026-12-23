@@ -668,6 +668,8 @@ export function subscribeExpenses(onData: (expenses: Expense[]) => void, onError
           unitCost: data.unitCost ?? 0,
           total: data.total ?? 0,
           category: data.category ?? 'otros',
+          photoUrl: data.photoUrl ?? '',
+          photoPublicId: data.photoPublicId ?? '',
           createdAt: data.createdAt?.toMillis?.() ?? 0,
         }
       })
