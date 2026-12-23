@@ -100,6 +100,8 @@ export function subscribeProducts(onData: (items: MenuItem[]) => void, onError?:
           imageUrl: data.imageUrl ?? '',
           imagePublicId: data.imagePublicId ?? '',
           isAvailable: data.isAvailable ?? false,
+          isBestseller: data.isBestseller ?? false,
+          isOnSale: data.isOnSale ?? false,
           createdAt: data.createdAt?.toMillis?.() ?? 0,
         })
       })
@@ -132,6 +134,8 @@ export function subscribeAvailableProducts(onData: (items: MenuItem[]) => void, 
           imageUrl: data.imageUrl ?? '',
           imagePublicId: data.imagePublicId ?? '',
           isAvailable: true,
+          isBestseller: data.isBestseller ?? false,
+          isOnSale: data.isOnSale ?? false,
           createdAt: data.createdAt?.toMillis?.() ?? 0,
         })
       })
@@ -169,6 +173,8 @@ export async function createProduct(data: Omit<MenuItem, 'id' | 'createdAt'>): P
     imageUrl: data.imageUrl,
     imagePublicId: data.imagePublicId,
     isAvailable: data.isAvailable,
+    isBestseller: data.isBestseller,
+    isOnSale: data.isOnSale,
     createdAt: serverTimestamp(),
   })
 }
@@ -182,6 +188,8 @@ export async function updateProduct(id: string, data: Partial<Omit<MenuItem, 'id
   if (data.imageUrl !== undefined) update.imageUrl = data.imageUrl
   if (data.imagePublicId !== undefined) update.imagePublicId = data.imagePublicId
   if (data.isAvailable !== undefined) update.isAvailable = data.isAvailable
+  if (data.isBestseller !== undefined) update.isBestseller = data.isBestseller
+  if (data.isOnSale !== undefined) update.isOnSale = data.isOnSale
   await updateDoc(doc(db, 'products', id), update)
 }
 

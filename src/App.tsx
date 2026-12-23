@@ -9,6 +9,7 @@ import { useFeed } from './lib/liveStore'
 import { formatTableNumber } from './ClientApp'
 import { Toast, useToast } from './components/Toast'
 import type { IconName, Role, MenuItem, Category, TableInfo, Order, ServiceRequest, Payment, Expense, Review, AttendanceRecord, Employee, ExpenseCategory, ReviewKind, ReviewStatus, TableCart } from './types'
+import { MENU_CATEGORIES } from './types'
 import { ROLE_LABELS } from './types'
 import {
   subscribeProducts, subscribeCategories,
@@ -286,7 +287,7 @@ function ProductsView() {
       <div className="data-row data-head"><span>PRODUCTO</span><span>CATEGORÍA</span><span>PRECIO</span><span>DISPONIBILIDAD</span><span></span><span></span></div>
       {filtered.length === 0 ? <div className="empty-state"><p>No hay productos para mostrar.</p></div> :
       filtered.map((p) => <div className="data-row" key={p.id}>
-        <span className="product-cell"><img src={p.imageUrl || '/assets/chaufa.png'}/><span><strong>{p.name}</strong><small>{p.description}</small></span></span>
+        <span className="product-cell"><img src={p.imageUrl || '/assets/chaufa.png'}/><span><strong>{p.name}</strong><small>{p.description}</small>{(p.isBestseller || p.isOnSale) && <span className="admin-product-badges">{p.isBestseller && <em className="badge-bestseller">Más pedido</em>}{p.isOnSale && <em className="badge-sale">En oferta</em>}</span>}</span></span>
         <span>{categories.find((c) => c.id === p.category)?.name || 'Sin categoría'}</span>
         <strong>S/ {p.price.toFixed(2)}</strong>
         <span><i className={`toggle ${p.isAvailable ? 'on' : ''}`} /> {p.isAvailable ? 'Disponible' : 'Agotado'}</span>
@@ -305,8 +306,16 @@ function ProductForm({ product, categories, onClose }: { product: MenuItem | nul
   const [name, setName] = useState(product?.name ?? '')
   const [description, setDescription] = useState(product?.description ?? '')
   const [price, setPrice] = useState(product?.price ?? 0)
-  const [category, setCategory] = useState(product?.category ?? (categories[0]?.id ?? ''))
+  // Categorías fijas del menú (siempre presentes) + las que el admin
+  // haya creado. Nunca queda vacía: el producto siempre guarda en una.
+  const allCategories: Category[] = [
+    ...MENU_CATEGORIES.map((c, i) => ({ id: c.id, name: c.name, order: i })),
+    ...categories.filter((c) => !MENU_CATEGORIES.some((m) => m.id === c.id)),
+  ]
+  const [category, setCategory] = useState(product?.category ?? (allCategories[0]?.id ?? ''))
   const [isAvailable, setIsAvailable] = useState(product?.isAvailable ?? true)
+  const [isBestseller, setIsBestseller] = useState(product?.isBestseller ?? false)
+  const [isOnSale, setIsOnSale] = useState(product?.isOnSale ?? false)
   const [imageUrl, setImageUrl] = useState(product?.imageUrl ?? '')
   const [imagePublicId, setImagePublicId] = useState<string>(product?.imagePublicId ?? '')
   const [uploading, setUploading] = useState(false)
@@ -337,7 +346,7 @@ function ProductForm({ product, categories, onClose }: { product: MenuItem | nul
     if (price < 0) { setError('El precio no puede ser negativo.'); return }
     setSaving(true)
     try {
-      const data = { name: name.trim(), description: description.trim(), price, category, imageUrl, imagePublicId, isAvailable }
+      const data = { name: name.trim(), description: description.trim(), price, category, imageUrl, imagePublicId, isAvailable, isBestseller, isOnSale }
       if (product) {
         await updateProduct(product.id, data)
       } else {
@@ -362,13 +371,23 @@ function ProductForm({ product, categories, onClose }: { product: MenuItem | nul
         <label className="form-field"><span>Descripción</span><textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Ingredientes, preparación…"/></label>
         <div className="form-row">
           <label className="form-field"><span>Precio (S/)</span><input type="number" step="0.01" min="0" value={price} onChange={(e) => setPrice(parseFloat(e.target.value) || 0)}/></label>
-          <label className="form-field"><span>Categoría</span>
+          <label className="form-field"><span>Categoría *</span>
             <select value={category} onChange={(e) => setCategory(e.target.value)}>
-              {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-              {categories.length === 0 && <option value="">Sin categorías</option>}
+              {allCategories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              {allCategories.length === 0 && <option value="">Sin categorías</option>}
             </select>
           </label>
         </div>
+        <label className="form-field"><span>Destacados (opcional)</span>
+          <div className="promo-toggles">
+            <button type="button" className="toggle-button" onClick={() => setIsBestseller(!isBestseller)}>
+              <i className={`toggle ${isBestseller ? 'on' : ''}`} /> Más pedido
+            </button>
+            <button type="button" className="toggle-button" onClick={() => setIsOnSale(!isOnSale)}>
+              <i className={`toggle ${isOnSale ? 'on' : ''}`} /> En oferta
+            </button>
+          </div>
+        </label>
         <label className="form-field"><span>Imagen del producto</span>
           <div className="image-upload-area">
             {imageUrl && <img src={imageUrl} className="image-preview" />}

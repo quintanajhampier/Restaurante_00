@@ -5,6 +5,7 @@ import { Logo, ErrorBanner, ORDER_STATUS_INFO } from './components/SharedUI'
 import { useAuth } from './lib/auth'
 import { firebaseInitError } from './lib/firebase'
 import type { Role, MenuItem, Category, Order, ServiceRequest, OrderItem, ReviewKind } from './types'
+import { MENU_CATEGORIES } from './types'
 import {
   subscribeClientOrders, subscribeClientServiceRequests, subscribeAvailableProducts,
   createOrder, createServiceRequest, createReview,
@@ -185,7 +186,7 @@ export function ClientRoutes() {
   if (firebaseInitError) return <ClientBootError message={firebaseInitError} onRetry={() => window.location.reload()} />
   if (loading || (!user && !error)) return <ClientLoadingScreen />
   if (!user) return <ClientBootError message={error ?? 'Sin conexión con el restaurante.'} onRetry={() => { void loginClient().catch(() => {}) }} />
-  if (user.role !== 'client') return <StaffOnClientRoute role={user.role} />
+  if (user.role !== 'client') return <StaffOnClientRoute role={user.role ?? 'client'} />
   return <ClientApp role="client" />
 }
 
@@ -237,6 +238,9 @@ export function ClientApp({ role }: { role: Role }) {
   const [activeCat, setActiveCat] = useState('all')
   const [orderNote, setOrderNote] = useState('')
   const [sendingOrder, setSendingOrder] = useState(false)
+  // Confirmación en 2 pasos: "Confirmar y enviar pedido" abre un
+  // cuadrito; solo al tocar "Confirmar" se habilita "Enviar pedido".
+  const [confirmingOrder, setConfirmingOrder] = useState(false)
   const [orderError, setOrderError] = useState<string | null>(null)
   const { message: toastMsg, showToast } = useToast()
   // Reseña
@@ -460,7 +464,14 @@ export function ClientApp({ role }: { role: Role }) {
     return matchesSearch && matchesCat
   })
 
-  const categories = [...new Set(products.map((p) => p.category))].filter(Boolean)
+  const categories = [
+    ...MENU_CATEGORIES.map((c) => ({ id: c.id, name: c.name })),
+    // Categorías viejas guardadas en productos ya existentes: se
+    // muestran con su valor original para no perderlas.
+    ...[...new Set(products.map((p) => p.category))]
+      .filter((c) => c && !MENU_CATEGORIES.some((m) => m.id === c))
+      .map((c) => ({ id: c, name: c })),
+  ]
   const menuError = productsFeed.error
   const menuLoading = productsFeed.loading
 
@@ -487,11 +498,11 @@ export function ClientApp({ role }: { role: Role }) {
     {orderError && <div style={{ padding: '0 19px 10px' }}><ErrorBanner message={orderError} onClose={() => setOrderError(null)} /></div>}
     {tab === 'menu' && <>
       <div className="client-search"><Icon name="search" /><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Buscar en la carta…" /></div>
-      <div className="food-tabs"><button className={activeCat === 'all' ? 'active' : ''} onClick={() => setActiveCat('all')}>Todo</button>{categories.map((c) => <button key={c} className={activeCat === c ? 'active' : ''} onClick={() => setActiveCat(c)}>{c}</button>)}</div>
+      <div className="food-tabs"><button className={activeCat === 'all' ? 'active' : ''} onClick={() => setActiveCat('all')}>Todo</button>{categories.map((c) => <button key={c.id} className={activeCat === c.id ? 'active' : ''} onClick={() => setActiveCat(c.id)}>{c.name}</button>)}</div>
       {menuLoading ? <div className="loading-state"><div className="login-spinner" /><p>Cargando menú…</p></div> :
       menuError ? <div className="client-page"><p className="page-intro">No pudimos cargar la carta: {menuError}</p></div> :
       filteredProducts.length === 0 ? <div className="client-page"><p className="page-intro">No hay productos disponibles en este momento.</p></div> :
-      <div className="client-products">{filteredProducts.map((d) => <article onClick={() => setDetail(d)} key={d.id}><img src={d.imageUrl || '/assets/chaufa.png'} /><h3>{d.name}</h3><p>{d.description}</p><div><strong>S/ {d.price.toFixed(2)}</strong><button className={`plus-btn${plusFx?.id === d.id ? ' fx' : ''}`} onClick={(e) => { e.stopPropagation(); addToCart(d) }}><Icon name="plus" />{plusFx && plusFx.id === d.id && <span key={plusFx.key} className="plus-fly">+1</span>}</button></div></article>)}</div>}
+      <div className="client-products">{filteredProducts.map((d) => <article className={`${d.isBestseller ? 'is-bestseller' : ''}${d.isOnSale ? ' is-onsale' : ''}`} onClick={() => setDetail(d)} key={d.id}>{d.isOnSale && <span className="dish-flag sale">En oferta</span>}{!d.isOnSale && d.isBestseller && <span className="dish-flag best">Más pedido</span>}<img src={d.imageUrl || '/assets/chaufa.png'} /><h3>{d.name}</h3><p>{d.description}</p><div><strong>S/ {d.price.toFixed(2)}</strong><button className={`plus-btn${plusFx?.id === d.id ? ' fx' : ''}`} onClick={(e) => { e.stopPropagation(); addToCart(d) }}><Icon name="plus" />{plusFx && plusFx.id === d.id && <span key={plusFx.key} className="plus-fly">+1</span>}</button></div></article>)}</div>}
     </>}
     {tab === 'orders' && <div className="client-page"><p className="eyebrow">MESA {formatTableNumber(selectedTableNumber)}</p><h1>Mis pedidos</h1>
       {/* Solo pedidos activos de esta sesión: los pagados/cerrados se
@@ -571,7 +582,12 @@ export function ClientApp({ role }: { role: Role }) {
         {orderError && <div style={{ padding: '0 18px' }}><ErrorBanner message={orderError} onClose={() => setOrderError(null)} /></div>}
         <div className="confirm-modal" style={{ boxShadow: 'none', margin: 0, padding: '12px 0 0' }}>
           <div><span>Total</span><strong>S/ {cartTotal.toFixed(2)}</strong></div>
-          <button className="client-submit" onClick={handleSendOrder} disabled={cart.length === 0 || sendingOrder}>{sendingOrder ? 'Enviando…' : 'Confirmar y enviar pedido'} <Icon name="arrow" /></button>
+          <button className="client-submit" onClick={() => setConfirmingOrder(true)} disabled={cart.length === 0 || sendingOrder}>Confirmar y enviar pedido</button>
+          {confirmingOrder && <div className="order-confirm-box">
+            <p>¿Confirmas tu pedido de <b>S/ {cartTotal.toFixed(2)}</b>?</p>
+            <button className="client-submit" onClick={() => { setConfirmingOrder(false); void handleSendOrder() }} disabled={sendingOrder}>{sendingOrder ? 'Enviando…' : 'Enviar pedido'}</button>
+            <button className="ghost" onClick={() => setConfirmingOrder(false)}>Cancelar</button>
+          </div>}
           <button className="ghost" onClick={() => setSent(false)}>Seguir explorando</button>
         </div>
       </div>

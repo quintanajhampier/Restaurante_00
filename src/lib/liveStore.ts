@@ -30,7 +30,7 @@ interface FetcherMap {
 export type FeedKey = keyof FetcherMap
 
 export interface FeedSnapshot<T> {
-  data: T[]
+  data: T
   error: string | null
   loading: boolean
 }

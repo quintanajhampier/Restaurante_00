@@ -95,8 +95,19 @@ export interface MenuItem {
   imageUrl: string
   imagePublicId: string
   isAvailable: boolean
+  isBestseller: boolean
+  isOnSale: boolean
   createdAt: number
 }
+
+// Categorías fijas del menú del cliente. Todo producto nuevo debe
+// guardar en una de estas para que los filtros de la carta funcionen.
+export const MENU_CATEGORIES = [
+  { id: 'platos-de-fondo', name: 'Platos de fondo' },
+  { id: 'sopas-y-caldos', name: 'Sopas y caldos' },
+  { id: 'bebidas', name: 'Bebidas' },
+  { id: 'extras', name: 'Extras' },
+] as const
 
 export interface Category {
   id: string
