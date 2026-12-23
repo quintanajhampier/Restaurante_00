@@ -292,7 +292,7 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['clientId', 'tableNumber', 'kind', 'rating', 'message', 'status', 'adminResponse', 'solution', 'createdAt'])
         && request.resource.data.clientId == request.auth.uid
         && request.resource.data.tableNumber is string
-        && request.resource.data.kind in ['comentario', 'sugerencia', 'queja']
+        && request.resource.data.kind in ['Sugerencias', 'Críticas constructivas', 'Elogios del plato', 'Atención y mozos', 'Tiempo de espera']
         && request.resource.data.rating is number
         && request.resource.data.rating >= 1
         && request.resource.data.rating <= 5

@@ -5,7 +5,7 @@ import { Logo, ErrorBanner, ORDER_STATUS_INFO } from './components/SharedUI'
 import { useAuth } from './lib/auth'
 import { firebaseInitError } from './lib/firebase'
 import type { Role, MenuItem, Category, Order, ServiceRequest, OrderItem, ReviewKind } from './types'
-import { MENU_CATEGORIES, REVIEW_KINDS } from './types'
+import { MENU_CATEGORIES, REVIEW_KINDS, REVIEW_GUIDES } from './types'
 import {
   subscribeClientOrders, subscribeClientServiceRequests, subscribeAvailableProducts,
   createOrder, createServiceRequest, createReview,
@@ -534,7 +534,9 @@ export function ClientApp({ role }: { role: Role }) {
         <div className="review-tags">
           {REVIEW_KINDS.map((k) => <button key={k.id} className={reviewKind === k.id ? 'active' : ''} onClick={() => setReviewKind(k.id)}>{k.name}</button>)}
         </div>
-        <label className="form-label">Tu comentario</label><textarea value={reviewText} onChange={(e) => setReviewText(e.target.value)} placeholder="Cuéntanos qué ocurrió o cómo podemos mejorar…" />
+        <label className="form-label">Tu comentario</label>
+        <p className="review-guide">{REVIEW_GUIDES[reviewKind]}</p>
+        <textarea value={reviewText} onChange={(e) => setReviewText(e.target.value)} placeholder="Cuéntanos qué ocurrió o cómo podemos mejorar…" />
         {reviewError && <div className="login-error" style={{ marginTop: 10 }}>{reviewError}</div>}
         <button className="client-submit" disabled={sendingReview || !rating || reviewText.trim().length < 3} onClick={handleSendReview}>{sendingReview ? 'Enviando…' : 'Enviar comentario privado'} <Icon name="arrow" /></button>
       </>}

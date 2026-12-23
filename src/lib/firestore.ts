@@ -23,7 +23,7 @@ import type {
   Expense, Review, AttendanceRecord, Employee, ExpenseCategory, ReviewKind,
   TableCart,
 } from '../types'
-import { newTableToken } from '../types'
+import { newTableToken, normalizeReviewKind } from '../types'
 
 // La app solo monta las vistas de datos cuando firebaseInitError es null,
 // por lo que estas instancias existen en todos los flujos que llegan aquí.
@@ -703,7 +703,7 @@ export function subscribeReviews(onData: (reviews: Review[]) => void, onError?: 
           id: d.id,
           clientId: data.clientId ?? '',
           tableNumber: data.tableNumber ?? '',
-          kind: data.kind ?? 'sugerencia',
+          kind: normalizeReviewKind(data.kind ?? 'Sugerencias'),
           rating: data.rating ?? 0,
           message: data.message ?? '',
           status: data.status ?? 'pendiente',

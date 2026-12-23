@@ -201,16 +201,43 @@ export interface Expense {
 }
 
 // Tipos de comentario: los mismos botones ve el cliente al opinar y
-// los mismos filtros usa la administración. Deben ir sincronizados.
+// los mismos filtros usa la administración. El id ES el nombre visible
+// y el valor exacto guardado en Firestore, para que los contadores
+// coincidan siempre.
 export const REVIEW_KINDS = [
-  { id: 'sugerencia', name: 'Sugerencias' },
-  { id: 'reclamo', name: 'Reclamos / Críticas' },
-  { id: 'elogio_plato', name: 'Elogios del plato' },
-  { id: 'elogio_atencion', name: 'Atención y mozos' },
-  { id: 'tiempo_espera', name: 'Tiempo de espera' },
+  { id: 'Sugerencias', name: 'Sugerencias' },
+  { id: 'Críticas constructivas', name: 'Críticas constructivas' },
+  { id: 'Elogios del plato', name: 'Elogios del plato' },
+  { id: 'Atención y mozos', name: 'Atención y mozos' },
+  { id: 'Tiempo de espera', name: 'Tiempo de espera' },
 ] as const
 
 export type ReviewKind = (typeof REVIEW_KINDS)[number]['id']
+
+// Guía dinámica que ve el cliente según el tipo elegido.
+export const REVIEW_GUIDES: Record<ReviewKind, string> = {
+  'Sugerencias': '¿Qué idea o mejora nos recomendarías para tu próxima visita?',
+  'Críticas constructivas': '¿En qué podemos mejorar? Tu opinión nos ayuda a crecer.',
+  'Elogios del plato': '¿Qué plato te encantó más y por qué?',
+  'Atención y mozos': '¿Cómo fue el trato y la rapidez de nuestro equipo?',
+  'Tiempo de espera': '¿Sentiste que los tiempos de cocina y entrega fueron adecuados?',
+}
+
+// Reseñas antiguas guardadas con ids previos: se normalizan al
+// nombre actual para que sigan contando en los filtros del admin.
+export const LEGACY_REVIEW_KIND_MAP: Record<string, ReviewKind> = {
+  comentario: 'Sugerencias',
+  sugerencia: 'Sugerencias',
+  queja: 'Críticas constructivas',
+  reclamo: 'Críticas constructivas',
+  elogio_plato: 'Elogios del plato',
+  elogio_atencion: 'Atención y mozos',
+  tiempo_espera: 'Tiempo de espera',
+}
+
+export function normalizeReviewKind(kind: string): ReviewKind {
+  return LEGACY_REVIEW_KIND_MAP[kind] ?? (REVIEW_KINDS.some((k) => k.id === kind) ? kind as ReviewKind : 'Sugerencias')
+}
 export type ReviewStatus = 'pendiente' | 'en_revision' | 'resuelto'
 
 export interface Review {

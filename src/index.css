@@ -496,6 +496,9 @@
 
 /* Reseñas: texto más legible y estrellas amarillas sólidas */
 .review-stars { color: #F59E0B !important; font-size: 15px !important; letter-spacing: 2px; margin-top: 4px; white-space: nowrap; max-width: none !important; overflow: visible !important; text-overflow: unset !important; }
+
+/* Guía dinámica según el tipo de comentario elegido (vista Opinión) */
+.review-guide { font-size: 11px; line-height: 1.5; color: #5d6158; background: #f2f1e9; border: 1px solid #e2e1d8; border-radius: 10px; padding: 9px 12px; margin: -2px 0 8px; }
 .reviews-card .data-row { font-size: 12px; }
 .reviews-card .product-cell strong { font-size: 13px; }
 .reviews-card .product-cell small { max-width: none; }
