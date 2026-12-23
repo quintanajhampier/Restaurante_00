@@ -828,7 +828,7 @@ function ReviewsView() {
       {filtered.length === 0 ? <div className="empty-state"><p>No hay reseñas {filter === 'all' ? '' : 'de este tipo'}. Las que envíen los clientes aparecerán aquí en tiempo real.</p></div> :
       filtered.map((r) => <div className="data-row" key={r.id} style={{ gridTemplateColumns: '1.2fr .6fr 2.2fr .8fr' }}>
         <span className="product-cell"><span><strong>{kindLabel.get(r.kind) ?? r.kind}</strong><small className="review-stars">{'★'.repeat(r.rating)}</small></span></span>
-        <span>{r.tableNumber || '—'}</span>
+        <span style={{ fontSize: 14, lineHeight: 1.5 }}>{r.tableNumber || '—'}</span>
         <span style={{ fontSize: 14, lineHeight: 1.5, whiteSpace: 'normal' }}>"{r.message}"</span>
         <span>{r.status === 'pendiente'
           ? <small style={{ fontSize: 13 }}>{new Date(r.createdAt).toLocaleDateString('es-PE', { day: '2-digit', month: '2-digit', year: 'numeric' })}</small>
