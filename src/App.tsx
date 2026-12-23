@@ -20,7 +20,7 @@ import {
   subscribePayments, verifyPayment, registerCashPayment,
   subscribeExpenses, createExpense, deleteExpense,
   subscribeReviews, updateReview,
-  subscribeEmployees, subscribeAttendance, updateEmployeeStatus, createEmployeeRecord,
+  subscribeEmployees, subscribeAttendance, updateEmployeeStatus,
   subscribeTableCarts, clearTableCart,
 } from './lib/firestore'
 
@@ -664,7 +664,6 @@ function EmployeesView() {
   const [employees, setEmployees] = useState<Employee[]>([])
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([])
   const [loading, setLoading] = useState(true)
-  const [showForm, setShowForm] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const { user } = useAuth()
 
@@ -693,7 +692,6 @@ function EmployeesView() {
         <span><i className="free"/>{employees.filter((e) => e.status === 'active').length} activos</span>
         <span><i className="busy"/>{todayRecords.filter((r) => !r.checkOutAt).length} trabajando ahora</span>
       </div>
-      <button className="primary" onClick={() => setShowForm(true)}><Icon name="plus"/> Nuevo trabajador</button>
     </div>
     <ErrorBanner message={error ?? null} onClose={() => setError(null)} />
     {loading ? <div className="loading-state"><div className="login-spinner"/><p>Cargando equipo…</p></div> :
@@ -734,55 +732,6 @@ function EmployeesView() {
       })}
     </div>
     </>}
-    {showForm && <EmployeeForm onClose={() => setShowForm(false)} />}
-  </div>
-}
-
-function EmployeeForm({ onClose }: { onClose: () => void }) {
-  const [fullName, setFullName] = useState('')
-  const [email, setEmail] = useState('')
-  const [role, setRole] = useState<'admin' | 'cashier' | 'kitchen' | 'waiter'>('waiter')
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const handleSave = async () => {
-    setError(null)
-    if (!fullName.trim() || !email.trim()) { setError('El nombre y el correo son obligatorios.'); return }
-    setSaving(true)
-    try {
-      await createEmployeeRecord(fullName.trim(), email.trim().toLowerCase(), role)
-      onClose()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error al registrar al trabajador.')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return <div className="modal-backdrop" onClick={onClose}>
-    <div className="product-form-modal" onClick={(e) => e.stopPropagation()}>
-      <div className="form-modal-head"><h2>Nuevo trabajador</h2><button className="modal-close" onClick={onClose}><Icon name="close" size={18}/></button></div>
-      <div className="form-modal-body">
-        <label className="form-field"><span>Nombre completo</span><input value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Ej. Lucía Torres"/></label>
-        <label className="form-field"><span>Correo de acceso</span><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="correo@casamisti.pe"/></label>
-        <label className="form-field"><span>Rol</span>
-          <select value={role} onChange={(e) => setRole(e.target.value as typeof role)}>
-            <option value="waiter">Mesero</option>
-            <option value="kitchen">Cocina</option>
-            <option value="cashier">Caja</option>
-            <option value="admin">Administrador</option>
-          </select>
-        </label>
-        <div className="login-error" style={{ background: '#f3ebd7', borderColor: '#e4d5ae', color: '#8a6a25' }}>
-          El trabajador deberá iniciar sesión con este correo. Si aún no tiene cuenta de Firebase Auth, créala desde la consola; el rol quedará vinculado automáticamente.
-        </div>
-        {error && <div className="login-error">{error}</div>}
-      </div>
-      <div className="form-modal-foot">
-        <button className="secondary" onClick={onClose}>Cancelar</button>
-        <button className="primary" onClick={handleSave} disabled={saving}>{saving ? 'Guardando…' : 'Registrar trabajador'}</button>
-      </div>
-    </div>
   </div>
 }
 
@@ -949,7 +898,7 @@ function AdminApp({ role }: { role: Role }) {
   return <div className="admin-shell">
     <aside className="sidebar"><Logo /><div className="restaurant-chip"><div>CM</div><span><small>RESTAURANTE</small><strong>Casa Misti</strong></span><b>⌄</b></div>
       <nav><p>GESTIÓN</p>{adminNav.map(([id, label, icon]) => <button className={view === id ? 'active' : ''} onClick={() => setView(id)} key={id}><Icon name={icon as IconName} /><span>{label}</span></button>)}</nav>
-      <div className="sidebar-bottom"><button><Icon name="settings" />Configuración</button><div className="help-card"><strong>Centro de ayuda</strong><span>¿Necesitas asistencia?</span><button>Contactar soporte</button></div></div>
+      <div className="sidebar-bottom"><div className="help-card"><strong>Centro de ayuda</strong><span>¿Necesitas asistencia?</span><button>Contactar soporte</button></div></div>
     </aside>
     <main className="admin-main"><TopBar title={current?.[1] || 'Vista general'} subtitle={subtitle} />
       <div className="admin-content">{view === 'dashboard' ? <AdminDashboard /> : view === 'products' ? <ProductsView /> : view === 'tables' ? <TablesView /> : view === 'expenses' ? <ExpensesView /> : view === 'employees' ? <EmployeesView /> : view === 'reports' ? <ReportsView /> : view === 'reviews' ? <ReviewsView /> : null}</div>

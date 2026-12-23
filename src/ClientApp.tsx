@@ -235,7 +235,9 @@ export function ClientApp({ role }: { role: Role }) {
   const [attentionOption, setAttentionOption] = useState('')
   const [attentionText, setAttentionText] = useState('')
   const [search, setSearch] = useState('')
-  const [activeCat, setActiveCat] = useState('all')
+  // Sin pestaña "Todo": la carta entra directo en la primera categoría
+  // activa (Platos de fondo) y el comensal navega entre categorías.
+  const [activeCat, setActiveCat] = useState<string>(MENU_CATEGORIES[0].id)
   const [orderNote, setOrderNote] = useState('')
   const [sendingOrder, setSendingOrder] = useState(false)
   // Confirmación en 2 pasos: "Confirmar y enviar pedido" abre un
@@ -460,7 +462,7 @@ export function ClientApp({ role }: { role: Role }) {
   const filteredProducts = products.filter((p) => {
     if (!p.isAvailable) return false
     const matchesSearch = !search || p.name.toLowerCase().includes(search.toLowerCase())
-    const matchesCat = activeCat === 'all' || p.category === activeCat
+    const matchesCat = p.category === activeCat
     return matchesSearch && matchesCat
   })
 
@@ -498,7 +500,7 @@ export function ClientApp({ role }: { role: Role }) {
     {orderError && <div style={{ padding: '0 19px 10px' }}><ErrorBanner message={orderError} onClose={() => setOrderError(null)} /></div>}
     {tab === 'menu' && <>
       <div className="client-search"><Icon name="search" /><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Buscar en la carta…" /></div>
-      <div className="food-tabs"><button className={activeCat === 'all' ? 'active' : ''} onClick={() => setActiveCat('all')}>Todo</button>{categories.map((c) => <button key={c.id} className={activeCat === c.id ? 'active' : ''} onClick={() => setActiveCat(c.id)}>{c.name}</button>)}</div>
+      <div className="food-tabs">{categories.map((c) => <button key={c.id} className={activeCat === c.id ? 'active' : ''} onClick={() => setActiveCat(c.id)}>{c.name}</button>)}</div>
       {menuLoading ? <div className="loading-state"><div className="login-spinner" /><p>Cargando menú…</p></div> :
       menuError ? <div className="client-page"><p className="page-intro">No pudimos cargar la carta: {menuError}</p></div> :
       filteredProducts.length === 0 ? <div className="client-page"><p className="page-intro">No hay productos disponibles en este momento.</p></div> :

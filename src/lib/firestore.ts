@@ -784,16 +784,6 @@ export async function updateEmployeeStatus(uid: string, status: Employee['status
   await updateDoc(doc(db, 'employees', uid), { status })
 }
 
-export async function createEmployeeRecord(fullName: string, email: string, role: Employee['role']): Promise<void> {
-  await addDoc(collection(db, 'employees_pending'), {
-    fullName,
-    email,
-    role,
-    status: 'active',
-    createdAt: serverTimestamp(),
-  })
-}
-
 /**
  * Registra entrada del trabajador autenticado. Idempotente por
  * fecha: si ya existe un registro abierto del día, no duplica.
