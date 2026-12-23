@@ -829,8 +829,10 @@ function ReviewsView() {
       filtered.map((r) => <div className="data-row" key={r.id} style={{ gridTemplateColumns: '1.2fr .6fr 2.2fr .8fr' }}>
         <span className="product-cell"><span><strong>{kindLabel.get(r.kind) ?? r.kind}</strong><small className="review-stars">{'★'.repeat(r.rating)}</small></span></span>
         <span>{r.tableNumber || '—'}</span>
-        <span><small style={{ display: 'block', whiteSpace: 'normal', lineHeight: 1.4 }}>"{r.message}"</small></span>
-        <span><span className={`status-badge ${r.status === 'resuelto' ? 'ready' : r.status === 'en_revision' ? 'prep' : 'busy'}`}><i/>{r.status === 'resuelto' ? 'Resuelto' : r.status === 'en_revision' ? 'En revisión' : 'Pendiente'}</span></span>
+        <span style={{ fontSize: 14, lineHeight: 1.5, whiteSpace: 'normal' }}>"{r.message}"</span>
+        <span>{r.status === 'pendiente'
+          ? <small style={{ fontSize: 13 }}>{new Date(r.createdAt).toLocaleDateString('es-PE', { day: '2-digit', month: '2-digit', year: 'numeric' })}</small>
+          : <span className={`status-badge ${r.status === 'resuelto' ? 'ready' : 'prep'}`}><i/>{r.status === 'resuelto' ? 'Resuelto' : 'En revisión'}</span>}</span>
       </div>)}
     </div>}
   </div>
