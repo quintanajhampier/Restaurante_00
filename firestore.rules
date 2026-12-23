@@ -402,6 +402,19 @@ service cloud.firestore {
     }
 
     // ============================================================
+    // CICLO DE REPORTES (50 días) — /report_cycles/{cycleId}
+    // Control del reinicio automático de reportes: la administración
+    // guarda la fecha de inicio del ciclo actual (createdAt). Todo el
+    // personal puede leerlo para mostrar el indicador de días
+    // restantes; solo administración lo crea o actualiza.
+    // ============================================================
+
+    match /report_cycles/{cycleId} {
+      allow read: if isActiveStaff();
+      allow create, update, delete: if isAdminLevel() && isActiveStaff();
+    }
+
+    // ============================================================
     // DENEGACIÓN POR DEFECTO
     // ============================================================
 

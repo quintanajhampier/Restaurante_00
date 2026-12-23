@@ -8,6 +8,8 @@ import { LoginScreen } from './components/LoginScreen'
 import { useFeed } from './lib/liveStore'
 import { formatTableNumber } from './ClientApp'
 import { Toast, useToast } from './components/Toast'
+import { subscribeReportCycle, daysRemaining, CYCLE_WARN_DAYS, archiveCycleData, startNewCycle, type ReportCycle } from './lib/reportCycle'
+import { generateReportPdf } from './lib/reportPdf'
 import type { IconName, Role, MenuItem, Category, TableInfo, Order, ServiceRequest, Payment, Expense, Review, AttendanceRecord, Employee, ExpenseCategory, ReviewKind, TableCart } from './types'
 import { MENU_CATEGORIES, REVIEW_KINDS } from './types'
 import { ROLE_LABELS } from './types'
@@ -735,23 +737,41 @@ function EmployeesView() {
   </div>
 }
 
+const RANGE_LABELS: Record<'day' | 'week' | 'month', string> = {
+  day: 'Hoy', week: 'Esta semana', month: 'Este mes',
+}
+
+const RANGE_PERIODS: Record<'day' | 'week' | 'month', string> = {
+  day: 'Reporte de hoy',
+  week: 'Reporte de esta semana',
+  month: 'Reporte del mes actual',
+}
+
 function ReportsView() {
   const [payments, setPayments] = useState<Payment[]>([])
   const [orders, setOrders] = useState<Order[]>([])
   const [expenses, setExpenses] = useState<Expense[]>([])
   const [products, setProducts] = useState<MenuItem[]>([])
+  const [tables, setTables] = useState<TableInfo[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [range, setRange] = useState<'day' | 'week' | 'month'>('day')
+  const [cycle, setCycle] = useState<ReportCycle | null>(null)
+  const [archiving, setArchiving] = useState(false)
 
   useEffect(() => {
     const unsubP = subscribePayments((items) => { setPayments(items); setLoading(false) }, setError)
     const unsubO = subscribeOrders(setOrders, setError)
     const unsubE = subscribeExpenses(setExpenses, setError)
     const unsubPr = subscribeProducts(setProducts, setError)
-    return () => { unsubP(); unsubO(); unsubE(); unsubPr() }
+    const unsubT = subscribeTables(setTables, setError)
+    const unsubC = subscribeReportCycle(setCycle, setError)
+    return () => { unsubP(); unsubO(); unsubE(); unsubPr(); unsubT(); unsubC() }
   }, [])
 
+  // Todas las colecciones se cargan completas (sin límite ni truncado):
+  // el filtro de período se aplica en memoria, así "Este mes" muestra
+  // TODAS las ventas pagadas desde el día 1 hasta hoy.
   const from = range === 'day' ? startOfToday() : range === 'week' ? startOfWeek() : startOfMonth()
   const inRange = payments.filter((p) => p.status === 'paid' && p.createdAt >= from)
   const sales = inRange.reduce((s, p) => s + p.amount, 0)
@@ -760,8 +780,8 @@ function ReportsView() {
   const expensesInRange = expenses.filter((e) => e.createdAt >= from).reduce((s, e) => s + e.total, 0)
   const netProfit = sales - expensesInRange
 
+  const priceMap = useMemo(() => new Map(products.map((p) => [p.id, p.price])), [products])
   const topProducts = useMemo(() => {
-    const priceMap = new Map(products.map((p) => [p.id, p.price]))
     const sales = new Map<string, { name: string; units: number; total: number }>()
     for (const o of orders.filter((o) => o.createdAt >= from && ['delivered', 'paid'].includes(o.status))) {
       for (const item of o.items) {
@@ -774,16 +794,86 @@ function ReportsView() {
     return [...sales.values()].sort((a, b) => b.total - a.total).slice(0, 5)
   }, [orders, products, from])
 
+  // Detalle de ventas del período: cada pago cobrado, con mesa,
+  // cantidad de productos y total, del más reciente al más antiguo.
+  const salesDetail = useMemo(() => {
+    const orderById = new Map(orders.map((o) => [o.id, o]))
+    return inRange.map((p) => {
+      const o = orderById.get(p.orderId)
+      const table = o?.tableId ? tables.find((t) => t.id === o.tableId) : undefined
+      const qty = o?.items.reduce((s, i) => s + i.quantity, 0) ?? 0
+      return {
+        id: p.id,
+        createdAt: p.createdAt,
+        date: new Date(p.createdAt).toLocaleString('es-PE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+        table: table ? `Mesa ${table.number}` : '—',
+        quantity: qty,
+        total: p.amount,
+      }
+    }).sort((a, b) => b.createdAt - a.createdAt)
+  }, [inRange, orders, tables])
+
+  const totalsForPdf = [
+    { label: 'Ventas cobradas', value: fmtMoney(sales) },
+    { label: 'Pagos verificados', value: String(inRange.length) },
+    { label: 'Pedidos', value: `${paidOrders} pagados` },
+    { label: 'Gastos del período', value: fmtMoney(expensesInRange) },
+    { label: 'Utilidad neta', value: fmtMoney(netProfit) },
+  ]
+
+  const downloadPdf = () => {
+    generateReportPdf({
+      rangeLabel: RANGE_LABELS[range],
+      periodLabel: RANGE_PERIODS[range],
+      totals: totalsForPdf,
+      topProducts: topProducts.map((d) => ({ name: d.name, units: d.units, total: fmtMoney(d.total) })),
+      sales: salesDetail.map((s) => ({ date: s.date, table: s.table, quantity: s.quantity, total: fmtMoney(s.total) })),
+    })
+  }
+
+  // Ciclo de 50 días: contador e inicio automático del ciclo nuevo
+  // con archivado de lo anterior cuando se cumplen los 50 días.
+  const remaining = daysRemaining(cycle)
+  const cycleExpired = cycle !== null && remaining === 0
+  useEffect(() => {
+    if (!cycleExpired || archiving) return
+    let cancelled = false
+    setArchiving(true)
+    const cycleStart = cycle!.startedAt
+    void (async () => {
+      try {
+        await archiveCycleData(cycleStart)
+      } catch (err) {
+        console.error('[report_cycles] archivo del ciclo anterior falló:', err)
+      } finally {
+        if (!cancelled) await startNewCycle().catch(() => {})
+        if (!cancelled) setArchiving(false)
+      }
+    })()
+    return () => { cancelled = true }
+  }, [cycleExpired, archiving, cycle])
+
   return <div className="module-view">
     <div className="module-toolbar">
       <div className="summary-pills">
         {(['day', 'week', 'month'] as const).map((r) => <button key={r} className={`filter-button ${range === r ? 'active' : ''}`} style={range === r ? { background: '#2a2d28', color: 'white', borderColor: '#2a2d28' } : {}} onClick={() => setRange(r)}>
-          {r === 'day' ? 'Hoy' : r === 'week' ? 'Esta semana' : 'Este mes'}
+          {RANGE_LABELS[r]}
         </button>)}
       </div>
+      <button className="primary" onClick={downloadPdf}><Icon name="download"/> Descargar PDF</button>
+    </div>
+    {remaining <= CYCLE_WARN_DAYS && <div className="cycle-banner">
+      <div>
+        <strong>Aviso:</strong> Los reportes de venta se eliminarán automáticamente en {remaining} días. Descarga tu reporte en PDF antes del reinicio.
+      </div>
+      <button className="cycle-banner-button" onClick={downloadPdf}><Icon name="download" size={14}/> Descargar PDF</button>
+    </div>}
+    <div className="cycle-indicator">
+      <Icon name="clock" size={12}/> Ciclo de reportes: {remaining} días para el reinicio automático
     </div>
     {loading ? <div className="loading-state"><div className="login-spinner"/><p>Cargando reportes…</p></div> :
     <>
+    {archiving && <div className="cycle-indicator" style={{ color: '#b44f35' }}>Reiniciando ciclo de reportes…</div>}
     <div className="report-strip">
       <div><span>VENTAS COBRADAS</span><strong>{fmtMoney(sales)}</strong></div>
       <div><span>PAGOS VERIFICADOS</span><strong>{inRange.length}</strong></div>
@@ -796,6 +886,19 @@ function ReportsView() {
       <div className="panel-head"><div><p className="eyebrow">DETALLE</p><h2>Productos más vendidos</h2></div></div>
       {topProducts.length === 0 ? <div className="empty-state"><p>Sin ventas en este período.</p></div> :
       topProducts.map((d, i) => <div className="product-rank" key={d.name}><b>0{i+1}</b><div style={{ flex: 1 }}><strong>{d.name}</strong><span>{d.units} unidades</span></div><em>{fmtMoney(d.total)}</em></div>)}
+    </div>
+    <div className="panel" style={{ padding: 19 }}>
+      <div className="panel-head"><div><p className="eyebrow">PERÍODO</p><h2>Detalle de ventas del período</h2></div><span className="live"><i/> {salesDetail.length} {salesDetail.length === 1 ? 'venta' : 'ventas'}</span></div>
+      {salesDetail.length === 0 ? <div className="empty-state"><p>No hay ventas pagadas en este período.</p></div> :
+      <div className="table-card">
+        <div className="data-row data-head" style={{ gridTemplateColumns: '1.4fr 1fr 1fr .9fr' }}><span>FECHA Y HORA</span><span>MESA</span><span>CANTIDAD DE PRODUCTOS</span><span>TOTAL</span></div>
+        {salesDetail.map((s) => <div className="data-row" key={s.id} style={{ gridTemplateColumns: '1.4fr 1fr 1fr .9fr' }}>
+          <span>{s.date}</span>
+          <span>{s.table}</span>
+          <span>{s.quantity}</span>
+          <strong>{fmtMoney(s.total)}</strong>
+        </div>)}
+      </div>}
     </div>
     </>}
   </div>

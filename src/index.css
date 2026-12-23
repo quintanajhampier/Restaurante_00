@@ -326,6 +326,24 @@
 .row-actions .confirm-yes:disabled, .row-actions .confirm-no:disabled { opacity: .6; cursor: not-allowed; }
 
 /* ============================================================
+   REPORTES: ciclo de 50 días, aviso y detalle de ventas
+   ============================================================ */
+.cycle-indicator { display: inline-flex; align-items: center; gap: 6px; font-size: 10px; color: #8a897f; margin: 0 0 10px; }
+.cycle-banner { display: flex; align-items: center; gap: 14px; background: #fdf3e2; border: 1px solid #ecd9b0; border-left: 4px solid #d19b2e; border-radius: 12px; padding: 13px 16px; margin-bottom: 14px; font-size: 12px; line-height: 1.45; color: #5d4c1e; }
+.cycle-banner-button { flex: none; display: inline-flex; align-items: center; gap: 6px; border: 0; background: #d19b2e; color: #fff; border-radius: 9px; padding: 9px 14px; font-size: 11px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.cycle-banner-button:hover { background: #b9871f; }
+
+@media (max-width: 1100px) {
+  .report-strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; padding: 14px 12px; }
+  .report-strip > div { min-width: 0; border-right: 0; padding-right: 0; }
+  .report-strip strong { font-size: 14px; white-space: nowrap; }
+}
+@media (max-width: 760px) {
+  .report-strip { grid-template-columns: 1fr 1fr; }
+  .cycle-banner { flex-direction: column; align-items: flex-start; }
+}
+
+/* ============================================================
    BARRA DE NAVEGACIÓN CLIENTE (3 botones centrados)
    ============================================================ */
 .client-nav { grid-template-columns: repeat(3, 1fr); }
