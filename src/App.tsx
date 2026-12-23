@@ -14,7 +14,7 @@ import {
   subscribeProducts, subscribeCategories,
   subscribeTables, subscribeOrders, subscribeServiceRequests,
   createProduct, updateProduct, deleteProduct, createCategory, deleteCategory,
-  createTable, deleteTable, ensureTableToken, regenerateTableToken,
+  createTable, deleteTable, ensureTableToken,
   updateOrderStatus, updateServiceRequestStatus,
   subscribePayments, verifyPayment, registerCashPayment,
   subscribeExpenses, createExpense, deleteExpense,
@@ -393,6 +393,14 @@ function ProductForm({ product, categories, onClose }: { product: MenuItem | nul
   </div>
 }
 
+// Enlace de mesa: prioriza la URL pública configurada (VITE_PUBLIC_APP_URL)
+// y cae al dominio de Vercel si no está. Incluye el parámetro de mesa
+// (?mesa=<token>) para que el QR abra la carta de esa mesa.
+const tableLink = (t: TableInfo): string => {
+  const baseUrl = import.meta.env.VITE_PUBLIC_APP_URL?.replace(/\/+$/, '') || 'https://restaurante-00-bdni.vercel.app'
+  return `${baseUrl}/mesa?mesa=${t.token}`
+}
+
 function TablesView() {
   const { data: tables, loading } = useFeed('tables')
   const { data: orders } = useFeed('orders')
@@ -423,24 +431,6 @@ function TablesView() {
       if (!t.token) void ensureTableToken(t.id, t.token)
     }
   }, [tables])
-
-  // Enlace de mesa: prioriza la URL pública configurada (VITE_PUBLIC_APP_URL)
-  // y cae al dominio de Vercel si no está. Incluye el parámetro de mesa
-  // (?mesa=<token>) para que el QR abra la carta de esa mesa.
-  const tableLink = (t: TableInfo): string => {
-    const baseUrl = import.meta.env.VITE_PUBLIC_APP_URL?.replace(/\/+$/, '') || 'https://restaurante-00-bdni.vercel.app'
-    return `${baseUrl}/mesa?mesa=${t.token}`
-  }
-
-  const handleRegenerate = async (t: TableInfo) => {
-    if (!confirm(`¿Regenerar el QR de la mesa ${t.number}? Los enlaces y códigos ya impresos dejarán de funcionar.`)) return
-    try {
-      await regenerateTableToken(t.id)
-      showToast(`QR de la mesa ${formatTableNumber(t.number)} regenerado. Descarga e imprime el código nuevo.`)
-    } catch {
-      showToast('No se pudo regenerar el QR de la mesa.')
-    }
-  }
 
   const copyLink = async (t: TableInfo) => {
     try {
@@ -477,11 +467,8 @@ function TablesView() {
           <Icon name="arrow" size={12}/> Copiar enlace
         </button>
       </div>
-      <button className="secondary" style={{ width: '100%', padding: '6px 8px', fontSize: 10, borderRadius: 7, border: '1px solid #dbdad1', background: '#fff', marginTop: 6 }} onClick={() => void handleRegenerate(t)}>
-        <Icon name="settings" size={12}/> Regenerar QR
-      </button>
     </article>)}</div>}
-    {qrTable && <QrModal table={qrTable} link={tableLink(qrTable)} onClose={() => setQrTable(null)} />}
+    {qrTable && <QrModal table={qrTable} onClose={() => setQrTable(null)} />}
     <Toast message={toastMsg} />
     {showForm && <div className="modal-backdrop" onClick={() => setShowForm(false)}>
       <div className="product-form-modal" onClick={(e) => e.stopPropagation()}>
@@ -496,16 +483,28 @@ function TablesView() {
   </div>
 }
 
-// Modal de QR: muestra el código real para imprimir y el enlace
-// directo de la mesa (ej. https://…/mesa?mesa=<token>).
-function QrModal({ table, link, onClose }: { table: TableInfo; link: string; onClose: () => void }) {
+// Modal de QR: genera el código dinámicamente a partir del MISMO string
+// del enlace que se muestra (datos de la mesa en vivo, nunca un snapshot
+// desactualizado), para que el QR siempre coincida con el enlace.
+function QrModal({ table, onClose }: { table: TableInfo; onClose: () => void }) {
   const [qrDataUrl, setQrDataUrl] = useState('')
   const [error, setError] = useState<string | null>(null)
   const { message: toastMsg, showToast } = useToast()
+  const { data: liveTables } = useFeed('tables')
+  // Usa siempre el token vigente de la mesa; el snapshot solo es respaldo.
+  const current = liveTables.find((t) => t.id === table.id) ?? table
+  const link = tableLink(current)
 
   useEffect(() => {
     let active = true
-    import('qrcode').then(({ toDataURL }) => toDataURL(link, { width: 320, margin: 2 }))
+    setQrDataUrl('')
+    setError(null)
+    import('qrcode').then(({ toDataURL }) => toDataURL(link, {
+      width: 512,
+      margin: 4,
+      errorCorrectionLevel: 'M',
+      color: { dark: '#000000', light: '#ffffff' },
+    }))
       .then((url) => { if (active) setQrDataUrl(url) })
       .catch(() => { if (active) setError('No se pudo generar el código QR.') })
     return () => { active = false }
@@ -524,14 +523,14 @@ function QrModal({ table, link, onClose }: { table: TableInfo; link: string; onC
       <div className="form-modal-head"><h2>Mesa {formatTableNumber(table.number)}</h2><button className="modal-close" onClick={onClose}><Icon name="close" size={18}/></button></div>
       <div className="form-modal-body" style={{ alignItems: 'center', display: 'flex', flexDirection: 'column', gap: 12 }}>
         {error ? <div className="login-error">{error}</div> :
-          qrDataUrl ? <img src={qrDataUrl} alt={`QR de la mesa ${table.number}`} style={{ width: 220, height: 220, borderRadius: 12, border: '1px solid #e5e4dc' }}/> :
+          qrDataUrl ? <img src={qrDataUrl} alt={`QR de la mesa ${table.number}`} style={{ width: 220, height: 220, borderRadius: 12, border: '1px solid #e5e4dc', background: '#fff' }}/> :
           <div className="login-loading"><div className="login-spinner"/><p>Generando QR…</p></div>}
         <p style={{ fontSize: 11, color: '#666', textAlign: 'center', wordBreak: 'break-all' }}>{link}</p>
         <p style={{ fontSize: 10, color: '#888', textAlign: 'center', margin: 0 }}>Quien escanee este código entra directo a la carta de la mesa {table.number}, sin inicio de sesión adicional.</p>
       </div>
       <div className="form-modal-foot">
         <button className="secondary" onClick={() => void navigator.clipboard.writeText(link).then(() => showToast('Enlace copiado.'))}>Copiar enlace</button>
-        <button className="primary" onClick={downloadQr} disabled={!qrDataUrl}>Descargar QR</button>
+        <button className="primary" onClick={downloadQr} disabled={!qrDataUrl || !!error}>Descargar QR</button>
       </div>
     </div>
     <Toast message={toastMsg} />
