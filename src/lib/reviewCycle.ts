@@ -29,13 +29,18 @@ export async function ensureReviewCycle(): Promise<ReviewCycle> {
   return { startedAt: (data?.startedAt?.toMillis?.() ?? 0) || Date.now() }
 }
 
-/** Suscripción en vivo al ciclo de reseñas. */
+/** Suscripción en vivo al ciclo de reseñas. Si no existe aún, lo crea. */
 export function subscribeReviewCycle(
   onData: (cycle: ReviewCycle | null) => void,
   onError?: (msg: string) => void,
 ): Unsubscribe {
+  let created = false
   return onSnapshot(cycleRef(), (snap) => {
     if (!snap.exists()) {
+      if (!created) {
+        created = true
+        void setDoc(cycleRef(), { startedAt: serverTimestamp() }, { merge: true }).catch(() => {})
+      }
       onData(null)
       return
     }

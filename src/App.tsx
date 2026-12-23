@@ -820,7 +820,7 @@ function EmployeesView() {
   const { user } = useAuth()
 
   useEffect(() => {
-    const unsubE = subscribeEmployees((items) => { setEmployees(items); setLoading(false) }, setError)
+    const unsubE = subscribeEmployees((items) => { setEmployees(items); setLoading(false) }, (msg) => { setError(msg); setLoading(false) })
     const unsubA = subscribeAttendance(setAttendance, setError)
     return () => { unsubE(); unsubA() }
   }, [])
@@ -906,7 +906,7 @@ function ReportsView() {
   const [archiving, setArchiving] = useState(false)
 
   useEffect(() => {
-    const unsubP = subscribePayments((items) => { setPayments(items); setLoading(false) }, setError)
+    const unsubP = subscribePayments((items) => { setPayments(items); setLoading(false) }, (msg) => { setError(msg); setLoading(false) })
     const unsubO = subscribeOrders(setOrders, setError)
     const unsubE = subscribeExpenses(setExpenses, setError)
     const unsubPr = subscribeProducts(setProducts, setError)
@@ -1093,7 +1093,7 @@ function ReviewsView() {
   const [cycle, setCycle] = useState<ReviewCycle | null>(null)
   const [archiving, setArchiving] = useState(false)
 
-  useEffect(() => subscribeReviews((items) => { setReviews(items); setLoading(false) }, setError), [])
+  useEffect(() => subscribeReviews((items) => { setReviews(items); setLoading(false) }, (msg) => { setError(msg); setLoading(false) }), [])
   useEffect(() => subscribeReviewCycle(setCycle, setError), [])
 
   const kindLabel = new Map<string, string>(REVIEW_KINDS.map((k) => [k.id, k.name]))
