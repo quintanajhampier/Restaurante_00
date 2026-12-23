@@ -20,7 +20,7 @@ import type { Firestore } from 'firebase/firestore'
 import type { Auth } from 'firebase/auth'
 import type {
   MenuItem, Category, TableInfo, Order, ServiceRequest, OrderItem, Payment,
-  Expense, Review, AttendanceRecord, Employee, ExpenseCategory, ReviewKind, ReviewStatus,
+  Expense, Review, AttendanceRecord, Employee, ExpenseCategory, ReviewKind,
   TableCart,
 } from '../types'
 import { newTableToken } from '../types'
@@ -701,7 +701,7 @@ export function subscribeReviews(onData: (reviews: Review[]) => void, onError?: 
           id: d.id,
           clientId: data.clientId ?? '',
           tableNumber: data.tableNumber ?? '',
-          kind: data.kind ?? 'comentario',
+          kind: data.kind ?? 'sugerencia',
           rating: data.rating ?? 0,
           message: data.message ?? '',
           status: data.status ?? 'pendiente',
@@ -744,13 +744,6 @@ export async function createReview(tableNumber: string, kind: ReviewKind, rating
     if (code === 'permission-denied') throw new Error('Permisos insuficientes para enviar la reseña.')
     throw err instanceof Error ? err : new Error('Error al enviar la reseña.')
   }
-}
-
-export async function updateReview(id: string, data: { status: ReviewStatus; adminResponse?: string; solution?: string }): Promise<void> {
-  const update: Record<string, unknown> = { status, updatedAt: serverTimestamp() }
-  if (data.adminResponse !== undefined) update.adminResponse = data.adminResponse
-  if (data.solution !== undefined) update.solution = data.solution
-  await updateDoc(doc(db, 'reviews', id), update)
 }
 
 // ------------------------------------------------------------------

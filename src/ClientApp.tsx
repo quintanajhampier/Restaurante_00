@@ -5,7 +5,7 @@ import { Logo, ErrorBanner, ORDER_STATUS_INFO } from './components/SharedUI'
 import { useAuth } from './lib/auth'
 import { firebaseInitError } from './lib/firebase'
 import type { Role, MenuItem, Category, Order, ServiceRequest, OrderItem, ReviewKind } from './types'
-import { MENU_CATEGORIES } from './types'
+import { MENU_CATEGORIES, REVIEW_KINDS } from './types'
 import {
   subscribeClientOrders, subscribeClientServiceRequests, subscribeAvailableProducts,
   createOrder, createServiceRequest, createReview,
@@ -247,7 +247,7 @@ export function ClientApp({ role }: { role: Role }) {
   const { message: toastMsg, showToast } = useToast()
   // Reseña
   const [rating, setRating] = useState(0)
-  const [reviewKind, setReviewKind] = useState<ReviewKind>('comentario')
+  const [reviewKind, setReviewKind] = useState<ReviewKind>(REVIEW_KINDS[0].id)
   const [reviewText, setReviewText] = useState('')
   const [reviewSent, setReviewSent] = useState(false)
   const [sendingReview, setSendingReview] = useState(false)
@@ -451,7 +451,7 @@ export function ClientApp({ role }: { role: Role }) {
       setReviewSent(true)
       setRating(0)
       setReviewText('')
-      setReviewKind('comentario')
+      setReviewKind(REVIEW_KINDS[0].id)
     } catch (err) {
       setReviewError(err instanceof Error ? err.message : 'Error al enviar tu comentario.')
     } finally {
@@ -532,7 +532,7 @@ export function ClientApp({ role }: { role: Role }) {
         <div className="rating">{[1, 2, 3, 4, 5].map((n) => <button key={n} className={n <= rating ? 'active' : ''} onClick={() => setRating(n)}>★</button>)}</div>
         <label className="form-label">Tipo de comentario</label>
         <div className="review-tags">
-          {(['comentario', 'sugerencia', 'queja'] as const).map((k) => <button key={k} className={reviewKind === k ? 'active' : ''} onClick={() => setReviewKind(k)}>{k === 'comentario' ? 'Comentario' : k === 'sugerencia' ? 'Sugerencia' : 'Queja'}</button>)}
+          {REVIEW_KINDS.map((k) => <button key={k.id} className={reviewKind === k.id ? 'active' : ''} onClick={() => setReviewKind(k.id)}>{k.name}</button>)}
         </div>
         <label className="form-label">Tu comentario</label><textarea value={reviewText} onChange={(e) => setReviewText(e.target.value)} placeholder="Cuéntanos qué ocurrió o cómo podemos mejorar…" />
         {reviewError && <div className="login-error" style={{ marginTop: 10 }}>{reviewError}</div>}

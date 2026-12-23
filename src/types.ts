@@ -198,7 +198,17 @@ export interface Expense {
   createdAt: number
 }
 
-export type ReviewKind = 'comentario' | 'sugerencia' | 'queja'
+// Tipos de comentario: los mismos botones ve el cliente al opinar y
+// los mismos filtros usa la administración. Deben ir sincronizados.
+export const REVIEW_KINDS = [
+  { id: 'sugerencia', name: 'Sugerencias' },
+  { id: 'reclamo', name: 'Reclamos / Críticas' },
+  { id: 'elogio_plato', name: 'Elogios del plato' },
+  { id: 'elogio_atencion', name: 'Atención y mozos' },
+  { id: 'tiempo_espera', name: 'Tiempo de espera' },
+] as const
+
+export type ReviewKind = (typeof REVIEW_KINDS)[number]['id']
 export type ReviewStatus = 'pendiente' | 'en_revision' | 'resuelto'
 
 export interface Review {
