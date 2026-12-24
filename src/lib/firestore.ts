@@ -743,8 +743,13 @@ export async function createReview(tableNumber: string, kind: ReviewKind, rating
       createdAt: serverTimestamp(),
     })
   } catch (err) {
+    // Log del error real de Firestore para diagnosticar rechazos de
+    // reglas (p. ej. si "Críticas constructivas" sigue siendo bloqueado).
+    console.error('[reviews] envío de reseña falló:', err)
     const code = (err as { code?: string })?.code ?? ''
-    if (code === 'permission-denied') throw new Error('Permisos insuficientes para enviar la reseña.')
+    if (code === 'permission-denied') {
+      throw new Error(`Permisos insuficientes para enviar la reseña (${kind}). Publica las reglas actualizadas que aceptan los 5 tipos de comentario.`)
+    }
     throw err instanceof Error ? err : new Error('Error al enviar la reseña.')
   }
 }

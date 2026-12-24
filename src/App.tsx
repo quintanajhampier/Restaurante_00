@@ -20,7 +20,7 @@ import {
   subscribeProducts, subscribeCategories,
   subscribeTables, subscribeOrders, subscribeServiceRequests,
   createProduct, updateProduct, deleteProduct, createCategory, deleteCategory,
-  createTable, deleteTable, ensureTableToken, regenerateTableToken,
+  createTable, deleteTable, ensureTableToken,
   updateOrderStatus, updateServiceRequestStatus,
   subscribePayments, verifyPayment, registerCashPayment,
   subscribeExpenses, createExpense, deleteExpense,
@@ -166,7 +166,8 @@ function AdminDashboard() {
     return { days, weekTotal, max }
   }, [paidPayments])
 
-  const activity = orders.slice(0, 4).map((o) => {
+  // Solo actividad de HOY (desde las 00:00 locales), en tiempo real.
+  const activity = orders.filter((o) => o.createdAt >= startOfToday()).map((o) => {
     const table = tables.find((t) => t.id === o.tableId)
     const mins = Math.max(1, Math.round((Date.now() - o.createdAt) / 60000))
     return [`#${o.id.slice(-4)}`, `Mesa ${table?.number ?? '?'}`, ORDER_STATUS_INFO[o.status][0], ORDER_STATUS_INFO[o.status][1], `${mins} min`]
@@ -217,8 +218,10 @@ function AdminDashboard() {
       </article>
       <article className="panel activity-panel">
         <div className="panel-head"><div><p className="eyebrow">AHORA</p><h2>Actividad en vivo</h2></div><span className="live"><i/> {serviceReqs.filter((r) => r.status !== 'done').length > 0 ? `${serviceReqs.filter((r) => r.status !== 'done').length} solicitudes` : 'Todo en orden'}</span></div>
-        {activity.length === 0 ? <div className="empty-state"><p>Sin pedidos activos todavía.</p></div> :
-        activity.map((a) => <div className="activity-row" key={a[0]}><div className={`status-dot ${a[3]}`}/><div><strong>{a[0]} · {a[1]}</strong><span>{a[2]}</span></div><time>{a[4]}</time></div>)}
+        {activity.length === 0 ? <div className="empty-state"><p>Sin pedidos hoy todavía.</p></div> :
+        <div style={{ maxHeight: 320, overflowY: 'auto' }}>
+          {activity.map((a) => <div className="activity-row" key={a[0]}><div className={`status-dot ${a[3]}`}/><div><strong>{a[0]} · {a[1]}</strong><span>{a[2]}</span></div><time>{a[4]}</time></div>)}
+        </div>}
       </article>
       <article className="panel top-products">
         <div className="panel-head"><div><p className="eyebrow">MENÚ</p><h2>Más vendidos</h2></div></div>
@@ -456,16 +459,6 @@ function TablesView() {
     return `${baseUrl}/mesa?mesa=${t.token}`
   }
 
-  const handleRegenerate = async (t: TableInfo) => {
-    if (!confirm(`¿Regenerar el QR de la mesa ${t.number}? Los enlaces y códigos ya impresos dejarán de funcionar.`)) return
-    try {
-      await regenerateTableToken(t.id)
-      showToast(`QR de la mesa ${formatTableNumber(t.number)} regenerado. Descarga e imprime el código nuevo.`)
-    } catch {
-      showToast('No se pudo regenerar el QR de la mesa.')
-    }
-  }
-
   const copyLink = async (t: TableInfo) => {
     try {
       await navigator.clipboard.writeText(tableLink(t))
@@ -501,9 +494,6 @@ function TablesView() {
           <Icon name="arrow" size={12}/> Copiar enlace
         </button>
       </div>
-      <button className="secondary" style={{ width: '100%', padding: '6px 8px', fontSize: 10, borderRadius: 7, border: '1px solid #dbdad1', background: '#fff', marginTop: 6 }} onClick={() => void handleRegenerate(t)}>
-        <Icon name="settings" size={12}/> Regenerar QR
-      </button>
     </article>)}</div>}
     {qrTable && <QrModal table={qrTable} link={tableLink(qrTable)} onClose={() => setQrTable(null)} />}
     <Toast message={toastMsg} />
@@ -911,7 +901,7 @@ function ReportsView() {
     const unsubE = subscribeExpenses(setExpenses, setError)
     const unsubPr = subscribeProducts(setProducts, setError)
     const unsubT = subscribeTables(setTables, setError)
-    const unsubC = subscribeReportCycle(setCycle, setError)
+    const unsubC = subscribeReportCycle(setCycle)
     return () => { unsubP(); unsubO(); unsubE(); unsubPr(); unsubT(); unsubC() }
   }, [])
 

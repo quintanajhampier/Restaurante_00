@@ -34,10 +34,12 @@ export async function ensureReportCycle(): Promise<ReportCycle> {
 
 /**
  * Suscripción en vivo al ciclo de reportes. Si no existe aún, lo crea.
+ * Si la lectura falla (permisos, conexión), falla en silencio: el
+ * cálculo local de daysRemaining(null) ya devuelve el ciclo completo
+ * de 50 días, sin mostrar alerta roja al usuario.
  */
 export function subscribeReportCycle(
   onData: (cycle: ReportCycle | null) => void,
-  onError?: (msg: string) => void,
 ): Unsubscribe {
   let created = false
   return onSnapshot(cycleRef(), (snap) => {
@@ -53,7 +55,7 @@ export function subscribeReportCycle(
     onData({ id: CYCLE_DOC_ID, startedAt: (data.startedAt?.toMillis?.() ?? 0) || Date.now() })
   }, (err) => {
     console.error('[report_cycles] listener error:', err)
-    onError?.('No se pudo cargar el ciclo de reportes.')
+    onData(null)
   })
 }
 
