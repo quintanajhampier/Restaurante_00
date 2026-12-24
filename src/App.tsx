@@ -328,13 +328,13 @@ function DeleteProductModal({ product, onClose }: { product: MenuItem; onClose: 
     <div className="product-form-modal" style={{ maxWidth: 380 }} onClick={(e) => e.stopPropagation()}>
       <div className="form-modal-head"><h2>Eliminar producto</h2><button className="modal-close" onClick={onClose}><Icon name="close" size={18}/></button></div>
       <div className="form-modal-body">
-        <p style={{ fontSize: 12, lineHeight: 1.5, margin: 0 }}>¿Estás seguro de eliminar este producto del menú?<br/>
-          <strong>{product.name} · S/ {product.price.toFixed(2)}</strong>
+        <p style={{ fontSize: 12, lineHeight: 1.5, margin: 0 }}>¿Deseas eliminar este producto?<br/>
+          <strong>{product.name}</strong>
         </p>
       </div>
       <div className="form-modal-foot">
         <button className="secondary" onClick={onClose}>Cancelar</button>
-        <button className="primary" style={{ background: '#b44f35' }} disabled={deleting} onClick={handleDelete}>{deleting ? 'Eliminando…' : 'Eliminar'}</button>
+        <button className="primary" style={{ background: '#c0392b' }} disabled={deleting} onClick={handleDelete}>{deleting ? 'Eliminando…' : 'Eliminar'}</button>
       </div>
     </div>
   </div>
