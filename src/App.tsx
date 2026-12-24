@@ -175,17 +175,18 @@ function AdminDashboard() {
 
   const priceMap = useMemo(() => new Map(products.map((p) => [p.id, p.price])), [products])
   const topProducts = useMemo(() => {
-    const sales = new Map<string, { name: string; units: number; total: number }>()
+    const productById = new Map(products.map((p) => [p.id, p]))
+    const sales = new Map<string, { name: string; units: number; total: number; image: string }>()
     for (const o of orders.filter((o) => ['delivered', 'paid'].includes(o.status))) {
       for (const item of o.items) {
-        const entry = sales.get(item.productId) ?? { name: item.name, units: 0, total: 0 }
+        const entry = sales.get(item.productId) ?? { name: item.name, units: 0, total: 0, image: (productById.get(item.productId) ?? products.find((p) => p.name === item.name))?.imageUrl || '/assets/chaufa.png' }
         entry.units += item.quantity
         entry.total += (priceMap.get(item.productId) ?? 0) * item.quantity
         sales.set(item.productId, entry)
       }
     }
     return [...sales.values()].sort((a, b) => b.units - a.units).slice(0, 3)
-  }, [orders, priceMap])
+  }, [orders, priceMap, products])
 
   // Métodos de pago calculados desde datos reales, con soporte
   // para cualquier método (no solo efectivo/Yape).
@@ -226,7 +227,7 @@ function AdminDashboard() {
       <article className="panel top-products">
         <div className="panel-head"><div><p className="eyebrow">MENÚ</p><h2>Más vendidos</h2></div></div>
         {topProducts.length === 0 ? <div className="empty-state"><p>Aún no hay ventas registradas.</p></div> :
-        topProducts.map((d, i) => <div className="product-rank" key={d.name}><b>0{i+1}</b><img src="/assets/chaufa.png"/><div><strong>{d.name}</strong><span>{d.units} unidades</span></div><em>{fmtMoney(d.total)}</em></div>)}
+        topProducts.map((d, i) => <div className="product-rank" key={d.name}><b>0{i+1}</b><img src={d.image} alt={d.name}/><div><strong>{d.name}</strong><span>{d.units} unidades</span></div><em>{fmtMoney(d.total)}</em></div>)}
       </article>
       <article className="panel payment-split">
         <div className="panel-head"><div><p className="eyebrow">COBROS</p><h2>Métodos de pago</h2></div></div>
@@ -271,6 +272,7 @@ function ProductsView() {
   const [activeCat, setActiveCat] = useState('all')
   const [editing, setEditing] = useState<MenuItem | null>(null)
   const [showForm, setShowForm] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<MenuItem | null>(null)
 
   const filtered = products.filter((p) => {
     const matchesSearch = !search || p.name.toLowerCase().includes(search.toLowerCase()) || p.description.toLowerCase().includes(search.toLowerCase())
@@ -302,11 +304,39 @@ function ProductsView() {
         <span></span>
         <div className="row-actions">
           <button className="icon-button" onClick={() => { setEditing(p); setShowForm(true) }}><Icon name="edit" size={14}/></button>
-          <button className="icon-button" onClick={async () => { if (confirm(`¿Eliminar "${p.name}"?`)) await deleteProduct(p.id) }}><Icon name="trash" size={14}/></button>
+          <button className="icon-button" onClick={() => setDeleteTarget(p)}><Icon name="trash" size={14}/></button>
         </div>
       </div>)}
     </div>}
     {showForm && <ProductForm product={editing} categories={categories} onClose={() => setShowForm(false)} />}
+    {deleteTarget && <DeleteProductModal product={deleteTarget} onClose={() => setDeleteTarget(null)} />}
+  </div>
+}
+
+function DeleteProductModal({ product, onClose }: { product: MenuItem; onClose: () => void }) {
+  const [deleting, setDeleting] = useState(false)
+  const handleDelete = async () => {
+    setDeleting(true)
+    try {
+      await deleteProduct(product.id)
+      onClose()
+    } finally {
+      setDeleting(false)
+    }
+  }
+  return <div className="modal-backdrop" onClick={onClose}>
+    <div className="product-form-modal" style={{ maxWidth: 380 }} onClick={(e) => e.stopPropagation()}>
+      <div className="form-modal-head"><h2>Eliminar producto</h2><button className="modal-close" onClick={onClose}><Icon name="close" size={18}/></button></div>
+      <div className="form-modal-body">
+        <p style={{ fontSize: 12, lineHeight: 1.5, margin: 0 }}>¿Estás seguro de eliminar este producto del menú?<br/>
+          <strong>{product.name} · S/ {product.price.toFixed(2)}</strong>
+        </p>
+      </div>
+      <div className="form-modal-foot">
+        <button className="secondary" onClick={onClose}>Cancelar</button>
+        <button className="primary" style={{ background: '#b44f35' }} disabled={deleting} onClick={handleDelete}>{deleting ? 'Eliminando…' : 'Eliminar'}</button>
+      </div>
+    </div>
   </div>
 }
 
