@@ -1669,16 +1669,31 @@ function ConfigErrorScreen({ message }: { message: string }) {
   </div></div>
 }
 
-function LoadingScreen() {
+function LoadingScreen({ stalled }: { stalled?: boolean }) {
   return <div className="login-screen"><div className="login-card"><div className="login-brand"><div className="logo-mark">S</div><div><strong>Salvia</strong><span>RESTAURANT OS</span></div></div>
-    <div className="login-loading"><div className="login-spinner" /><p>Conectando al sistema…</p></div></div></div>
+    {stalled
+      ? <div className="login-error" style={{ textAlign: 'center' }}>
+          <strong style={{ display: 'block', fontSize: 13, marginBottom: 6 }}>No se pudo conectar</strong>
+          <p style={{ fontSize: 11, lineHeight: 1.5, margin: '0 0 12px' }}>La conexión está tardando demasiado. Verifica tu internet e inténtalo de nuevo.</p>
+          <button className="primary" style={{ width: '100%' }} onClick={() => window.location.reload()}>Reintentar</button>
+        </div>
+      : <div className="login-loading"><div className="login-spinner" /><p>Conectando al sistema…</p></div>}
+  </div></div>
 }
 
 export default function App() {
   const { user, loading } = useAuth()
+  // Si la conexión inicial tarda más de 12 segundos, mostramos un aviso
+  // con reintento en lugar de dejar la pantalla cargando indefinidamente.
+  const [stalled, setStalled] = useState(false)
+  useEffect(() => {
+    if (!loading) { setStalled(false); return }
+    const t = setTimeout(() => setStalled(true), 12000)
+    return () => clearTimeout(t)
+  }, [loading])
 
   if (firebaseInitError) return <ConfigErrorScreen message={firebaseInitError} />
-  if (loading) return <LoadingScreen />
+  if (loading) return <LoadingScreen stalled={stalled} />
   if (!user || !user.role) return <LoginScreen />
 
   const role = user.role
