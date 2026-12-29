@@ -14,7 +14,7 @@ import {
 import { useFeed } from './lib/liveStore'
 import { Toast, useToast } from './components/Toast'
 import {
-  loadTableSession, saveTableSession, clearTableSession, readQrToken,
+  loadTableSession, saveTableSession, clearClientTableData, readQrToken,
 } from './lib/tableSession'
 // Cronómetro en vivo: corre desde que se tomó el pedido y se detiene
 // cuando el mozo confirma la entrega (deliveredAt). Se redibuja cada segundo.
@@ -325,9 +325,10 @@ export function ClientApp({ role }: { role: Role }) {
       (o) => o.tableId === selectedTable && !['paid', 'cancelled'].includes(o.status),
     )
     if (paidOrCancelled && !stillActive) {
-      clearTableSession()
+      clearClientTableData()
       if (selectedTableNumber) void clearTableCart(selectedTableNumber).catch(() => {})
       setCart([])
+      setOrderNote('')
       setSelectedTable('')
     }
   }, [orders, selectedTable, selectedTableNumber])
@@ -345,6 +346,11 @@ export function ClientApp({ role }: { role: Role }) {
       // viejos, también el identificador del documento de la mesa.
       const match = tables.find((t) => t.token === qrToken || t.id === qrToken)
       if (match) {
+        // El QR manda: descarta cualquier sesión vieja de otra mesa que
+        // quedara en este navegador y arranca con la mesa del código.
+        const saved = loadTableSession()
+        if (saved && saved.tableId !== match.id) clearClientTableData()
+        saveTableSession(match.id, match.number)
         setSelectedTable(match.id)
         return
       }
@@ -354,9 +360,13 @@ export function ClientApp({ role }: { role: Role }) {
     }
 
     const saved = loadTableSession()
-    if (saved && tables.some((t) => t.id === saved.tableId)) {
-      setSelectedTable(saved.tableId)
+    // Sesión guardada que ya no existe entre las mesas actuales: dato
+    // viejo o vencido, se limpia y se pide escanear el QR de nuevo.
+    if (saved && !tables.some((t) => t.id === saved.tableId)) {
+      clearClientTableData()
+      return
     }
+    if (saved) setSelectedTable(saved.tableId)
   }, [tables, tablesFeed.loading])
 
 
