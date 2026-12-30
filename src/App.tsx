@@ -1706,12 +1706,26 @@ function WaiterApp({ role }: { role: Role }) {
     }
   }
 
+  // Atendidas recientemente: SOLO solicitudes marcadas 'done' hoy
+  // (día actual en America/Lima, de 00:00 a ahora). Fuera de ese rango
+  // no se muestran aunque sigan en la base de datos.
+  const [nowLima, setNowLima] = useState(() => Date.now())
+  useEffect(() => {
+    const t = setInterval(() => setNowLima(Date.now()), 60000)
+    return () => clearInterval(t)
+  }, [])
+  const limaDayStart = useMemo(() => {
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(nowLima))
+    const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '01'
+    return new Date(`${get('year')}-${get('month')}-${get('day')}T00:00:00-05:00`).getTime()
+  }, [nowLima])
+  const attendedToday = completed.filter((r) => r.createdAt >= limaDayStart && r.createdAt <= nowLima && nowLima - r.createdAt < 24 * 3600000)
+
   return <div className="ops-shell waiter-shell">
     <header className="ops-header"><Logo /><div className="ops-title"><Icon name="bell" /><div><strong>Atención de mesas</strong><span>Panel exclusivo para mozos · Salón principal</span></div></div><div className="ops-right"><div className="live"><i /> Solicitudes en vivo</div><button className="icon-button"><Icon name="bell" />{active.length + readyOrders.length > 0 && <b>{active.length + readyOrders.length}</b>}</button></div></header>
     <main className="waiter-main">
       <ErrorBanner message={error || actionError} onClose={() => setActionError(null)} />
       <section className="waiter-heading"><div><p className="eyebrow">SERVICIO EN SALÓN</p><h1>Peticiones de clientes</h1><p>Recibe y atiende las solicitudes enviadas desde cada mesa.</p></div>
-        <div className="waiter-stats"><article><span>PENDIENTES</span><strong>{requests.filter((r) => r.status === 'pending').length}</strong></article><article><span>EN CAMINO</span><strong>{requests.filter((r) => r.status === 'attending').length}</strong></article><article><span>PEDIDOS LISTOS</span><strong>{readyOrders.length}</strong></article></div>
       </section>
       {readyGroups.length > 0 && <section className="request-feed" style={{ marginBottom: 15 }}>
         <div className="feed-head"><div><i style={{ background: '#61905c' }} /><h2>Listos para entregar</h2><b>{readyOrders.length}</b></div><span>Cocina terminó estos pedidos</span></div>
@@ -1741,7 +1755,7 @@ function WaiterApp({ role }: { role: Role }) {
         </article>)}
       </section>
       <aside className="waiter-side">
-        <div className="recent-card"><div><h2>Atendidas recientemente</h2><Icon name="check" /></div>{completed.slice(0, 3).map((item) => <p key={item.id}><span><strong>Mesa {item.tableNumber} · {item.request}</strong><small>{new Date(item.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</small></span><i><Icon name="check" size={12} /></i></p>)}</div>
+        <div className="recent-card"><div><h2>Atendidas recientemente</h2><Icon name="check" /></div><div className="recent-list">{attendedToday.length === 0 ? <p className="recent-empty">Sin atenciones registradas hoy.</p> : attendedToday.map((item) => <p key={item.id}><span><strong>Mesa {item.tableNumber} · {item.request}</strong><small>{new Date(item.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</small></span><i><Icon name="check" size={12} /></i></p>)}</div></div>
         <div className="service-tip"><Icon name="bell" /><div><strong>Pedidos activos</strong><p>{activeOrders.length} pedidos en curso. Los listos de cocina aparecen arriba para entregar de inmediato.</p></div></div>
       </aside>
       </div>
