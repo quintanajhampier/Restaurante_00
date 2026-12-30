@@ -9,6 +9,8 @@ import { useFeed } from './lib/liveStore'
 import { formatTableNumber } from './ClientApp'
 import { Toast, useToast } from './components/Toast'
 import { subscribeReportCycle, daysRemaining, CYCLE_WARN_DAYS, archiveCycleData, startNewCycle, type ReportCycle } from './lib/reportCycle'
+import { subscribeCashCycle, cashDaysRemaining, CASH_CYCLE_WARN_DAYS, archivePaymentsBefore, startNewCashCycle, type CashCycle } from './lib/cashCycle'
+import { generateCashPdf } from './lib/cashPdf'
 import { subscribeReviewCycle, reviewDaysRemaining, REVIEW_CYCLE_WARN_DAYS, archiveReviewsBefore, startNewReviewCycle, type ReviewCycle } from './lib/reviewCycle'
 import { downloadReviewsTxt, generateReviewsPdf } from './lib/reviewExports'
 import { generateReportPdf } from './lib/reportPdf'
@@ -1382,6 +1384,8 @@ function CashierApp({ role }: { role: Role }) {
   const [payRef, setPayRef] = useState('')
   const [split, setSplit] = useState(false)
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null)
+  const [cashCycle, setCashCycle] = useState<CashCycle | null>(null)
+  const [archivingCash, setArchivingCash] = useState(false)
   const listenerError = ordersFeed.error ?? tablesFeed.error ?? paymentsFeed.error ?? productsFeed.error
 
   // Los pedidos del cliente llegan sin precios (el cliente no envía
@@ -1463,10 +1467,72 @@ function CashierApp({ role }: { role: Role }) {
   const history = payments.filter((p) => p.status !== 'pending_verification').slice(0, 12)
   const otherToday = todayPaid.filter((p) => p.method === 'other').reduce((s, p) => s + p.amount, 0)
 
+  // Ciclo de cobros de 40 días: contador, reinicio automático con
+  // archivado de pagos anteriores y descarga PDF para el dueño.
+  const cashRemaining = cashDaysRemaining(cashCycle)
+  const cashCycleExpired = cashCycle !== null && cashRemaining === 0
+  useEffect(() => {
+    if (!cashCycleExpired || archivingCash) return
+    let cancelled = false
+    setArchivingCash(true)
+    const cycleStart = cashCycle!.startedAt
+    void (async () => {
+      try {
+        await archivePaymentsBefore(cycleStart)
+      } catch (err) {
+        console.error('[cash_cycles] archivo del ciclo anterior falló:', err)
+      } finally {
+        if (!cancelled) await startNewCashCycle().catch(() => {})
+        if (!cancelled) setArchivingCash(false)
+      }
+    })()
+    return () => { cancelled = true }
+  }, [cashCycleExpired, archivingCash, cashCycle])
+
+  const orderById = new Map(orders.map((o) => [o.id, o]))
+  const cyclePaid = payments.filter((p) => p.status === 'paid' && (!cashCycle || p.createdAt >= cashCycle.startedAt))
+  const downloadCashPdf = () => {
+    generateCashPdf({
+      rangeLabel: cashCycle ? `Cobros de los últimos ${40 - cashRemaining} días (ciclo vigente)` : 'Cobros del ciclo vigente',
+      totals: [
+        { label: 'Efectivo', value: fmtMoney(cyclePaid.filter((p) => p.method === 'cash').reduce((s, p) => s + p.amount, 0)) },
+        { label: 'Yape', value: fmtMoney(cyclePaid.filter((p) => p.method === 'yape').reduce((s, p) => s + p.amount, 0)) },
+        { label: 'Otros', value: fmtMoney(cyclePaid.filter((p) => p.method === 'other').reduce((s, p) => s + p.amount, 0)) },
+        { label: 'Total cobrado', value: fmtMoney(cyclePaid.reduce((s, p) => s + p.amount, 0)) },
+      ],
+      rows: [...cyclePaid].sort((a, b) => b.createdAt - a.createdAt).map((p) => {
+        const o = orderById.get(p.orderId)
+        const table = o?.tableId ? tables.find((t) => t.id === o.tableId) : undefined
+        return {
+          date: new Date(p.createdAt).toLocaleString('es-PE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+          table: table ? `Mesa ${table.number}` : '—',
+          method: p.method === 'cash' ? 'Efectivo' : p.method === 'yape' ? 'Yape' : 'Otro',
+          reference: p.reference || '—',
+          status: p.status === 'paid' ? 'Pagado' : 'Rechazado',
+          total: fmtMoney(p.amount),
+        }
+      }),
+    })
+  }
+
   return <div className="ops-shell cashier-shell">
     <header className="ops-header"><Logo /><div className="ops-title"><Icon name="cash" /><div><strong>Panel de caja</strong><span>Turno de caja 01</span></div></div><div className="ops-right"><div className="live"><i /> En vivo</div><button className="icon-button"><Icon name="bell" />{pendingYape.length > 0 && <b>{pendingYape.length}</b>}</button></div></header>
     <main className="cashier-main">
       <ErrorBanner message={listenerError} onClose={() => {}} />
+      <section className="cash-cycle-box">
+        <div className="cash-cycle-info">
+          <Icon name="clock" size={14} />
+          <span>Ciclo de cobros: los registros se eliminan automáticamente cada 40 días. Quedan <strong>{cashRemaining} días</strong>.</span>
+        </div>
+        <button className="cash-cycle-download" onClick={downloadCashPdf}><Icon name="download" size={14} /> Descargar cobros en PDF</button>
+      </section>
+      {cashRemaining <= CASH_CYCLE_WARN_DAYS && <div className="cycle-banner">
+        <div>
+          <strong>Aviso:</strong> Los cobros de este ciclo se eliminarán automáticamente en {cashRemaining} día{cashRemaining === 1 ? '' : 's'}. Descarga el PDF antes del reinicio.
+        </div>
+        <button className="cycle-banner-button" onClick={downloadCashPdf}><Icon name="download" size={14}/> Descargar PDF</button>
+      </div>}
+      {archivingCash && <div className="cycle-indicator" style={{ color: '#b44f35' }}>Reiniciando ciclo de cobros…</div>}
       <section className="cash-summary" aria-label="Arqueo del turno">
         <article className="cash-stat cash-stat-cash"><span>Efectivo</span><strong>{fmtMoney(cashToday)}</strong></article>
         <article className="cash-stat cash-stat-yape"><span>Yape</span><strong>{fmtMoney(yapeToday)}</strong></article>

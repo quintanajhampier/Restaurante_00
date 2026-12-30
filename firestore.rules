@@ -429,6 +429,18 @@ service cloud.firestore {
     }
 
     // ============================================================
+    // CICLO DE COBROS (40 días) — /cash_cycles/{cycleId}
+    // Fecha de inicio del ciclo vigente de cobros. Todo el personal
+    // lo lee para el indicador de días restantes; solo administración
+    // lo crea o actualiza.
+    // ============================================================
+
+    match /cash_cycles/{cycleId} {
+      allow read: if isActiveStaff();
+      allow create, update, delete: if isAdminLevel() && isActiveStaff();
+    }
+
+    // ============================================================
     // DENEGACIÓN POR DEFECTO
     // ============================================================
 

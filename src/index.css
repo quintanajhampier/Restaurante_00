@@ -284,6 +284,13 @@
 .cash-history-row .method-chip { flex: none; }
 .cash-history-row .pay-state { margin-left: auto; flex: none; }
 
+/* Ciclo de cobros (40 días): aviso y descarga PDF en el panel de caja */
+.cash-cycle-box { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; background: #fff; border: 1px solid #e2e1da; border-radius: 12px; padding: 11px 16px; margin-bottom: 14px; }
+.cash-cycle-info { display: flex; align-items: center; gap: 8px; font-size: 11px; color: #6a6b64; }
+.cash-cycle-info strong { color: #282c27; }
+.cash-cycle-download { flex: none; display: inline-flex; align-items: center; gap: 6px; border: 1px solid #d7d7cf; background: #fff; color: #282c27; border-radius: 9px; padding: 8px 14px; font-size: 11px; font-weight: 700; cursor: pointer; transition: background .15s, border-color .15s; }
+.cash-cycle-download:hover { background: #f4f2ea; border-color: #cfcec6; }
+
 @media (max-width: 900px) {
   .cash-summary { grid-template-columns: repeat(2, 1fr); }
 }
