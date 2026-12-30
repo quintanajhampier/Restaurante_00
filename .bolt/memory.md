@@ -20,15 +20,17 @@
 - Cliente bottom nav: Menú, Pedidos, Opinión. "Efecto burbuja" system-wide; respects `prefers-reduced-motion`. Cart persists on connection loss. Live chronometer per order + yellow "Descargar ticket" PDF button.
 - Cocina kanban: Aceptados, En preparación, Listos para entregar. Mesero: ready cards with quantities + notes; live service requests.
 - QR flow: no-intermediate-screen entry; offline scan shows "Reintentar"; staff scanning sees "Sesión del personal detectada".
-- **Opinión (cliente)**: dynamic guide text above the textarea, changing per category (Sugerencias, Críticas constructivas, Elogios del plato, Atención y mozos, Tiempo de espera) — discreet box matching design.
+- **Opinión (cliente)**: dynamic guide text above textarea per category (Sugerencias, Críticas constructivas, Elogios del plato, Atención y mozos, Tiempo de espera).
 
 ## Decisions, constraints & rationale
 
 - Firebase, single init in `src/lib/firebase.ts`, project `restaurante-00`. Auth: Email/Password + Anonymous.
 - Collections: `orders`, `payments`, `service_requests`, `tables`, `products`, `categories`, `employees`, `attendance`, `reviews`, `expenses`, `employee_notes`, `audit_logs`.
-- QR session lifecycle: scan → auto anonymous sign-in tied to mesa; persists while client has active order; clears only when Caja confirms payment and no other active order remains (`stillActive` check); different-mesa QR overrides stale session.
-- `firestore.rules` delivered/published previously; client = authed user without employee record; order flow pending_review→accepted→preparing→ready→delivered→paid; payments atomic from Caja; attendance self check-in/out; expenses/notes admin only; audit_logs admin read; default deny-all.
-- **Review categories unified**: old rules only accepted `comentario`/`sugerencia`/`queja`, causing "Permisos insuficientes" for other categories. Rules updated to accept exactly 5 categories: `Sugerencias`, `Críticas constructivas`, `Elogios del plato`, `Atención y mozos`, `Tiempo de espera`. "Reclamos / Críticas" renamed to "Críticas constructivas" (client selector + admin filters). `tipo` stored value = visible filter name so admin counters match. Old reviews normalized on read (history preserved). **User must publish updated rules** (also fixes pending reports-cycle permission warning).
+- QR session lifecycle: scan → auto anonymous sign-in tied to mesa; persists while client has active order; clears when Caja confirms payment and no other active order remains (`stillActive` check); different-mesa QR overrides stale session.
+- **Routing**: no react-router; "routing" is role-derived state in `App.tsx`. No default user, no precargadas credentials, no auto-login in staff panels (audited). Fixed hole: stale anonymous client session on main URL previously fell through to a default case mounting the Administrador panel; now any visitor without a valid staff session is forced to the login screen. Client QR (`/mesa`) direct entry is intentional and legitimate.
+- **"Permisos insuficientes" on orders root cause**: client session mounted admin panel which listens to all `orders`; rules restrict clients to own orders. Fix removes the mount, so the error should only appear if a valid staff member reports it (then check Equipo record active + role in Firebase).
+- `firestore.rules`: client = authed user without employee record; order flow pending_review→accepted→preparing→ready→delivered→paid; payments atomic from Caja; attendance self check-in/out; expenses/notes admin only; audit_logs admin read; default deny-all.
+- **Review categories unified**: rules accept exactly 5 categories: `Sugerencias`, `Críticas constructivas`, `Elogios del plato`, `Atención y mozos`, `Tiempo de espera`. `tipo` stored value = visible filter name. Old reviews normalized on read. User must publish updated rules.
 - pnpm-lock.yaml regenerated (9.0); fixes Vercel `ERR_PNPM_OUTDATED_LOCKFILE`.
 - Prior fixes: per-source Vista general loading; Caja client-side totals; "Más vendidos" sums real importes; admin tabs all real.
 - Phase plan (fases 1 y 2) approved but detail lost; awaiting user re-statement. No invented changes.
@@ -40,8 +42,8 @@
 - Salvia vs Casa Misti naming unclarified.
 - Owner UID `1xo464Z08TYWXFpW2I2CnAb2T3m2`; `employees/{uid}` keyed by Auth UID with `role`, `status`, `email`, `fullName`.
 - Fases 1 y 2 contents unknown — user must restate.
-- QR flow not yet tested on a real phone; visual confirmation pending for Caja redesign, mesero detail, chronometer, ticket.
+- Auth/route fix pending user testing in a clean browser (or after logout); QR flow not yet tested on a real phone; visual confirmation pending for Caja redesign, mesero detail, chronometer, ticket.
 - Ticket PDF format preference unconfirmed; "Otros" methods scope unclear.
 - "Campaña global" banner function unclear (removal pending).
-- Review category changes: pending user testing after publishing rules; whether legacy values should be migrated in-place (vs read-time normalization) unconfirmed.
+- Review rules: pending user publish + testing; in-place migration of legacy category values (vs read-time normalization) unconfirmed.
 - Composite Firestore indexes: none needed yet.

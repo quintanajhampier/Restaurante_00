@@ -1717,6 +1717,13 @@ export default function App() {
   if (!user || !user.role) return <LoginScreen />
 
   const role = user.role
+
+  // Los paneles de operación son SOLO para el personal con sesión de
+  // correo. Un cliente (sesión anónima de mesa QR o cuenta sin rol)
+  // que abre la URL principal no llega aquí: pasa obligatoriamente
+  // por el inicio de sesión. Sin esto, sus listeners de pedidos,
+  // pagos, gastos, etc. fallarían con "Permisos insuficientes".
+  if (role === 'client') return <LoginScreen />
   const panel = user.activePanel
 
   if (role === 'owner') {
