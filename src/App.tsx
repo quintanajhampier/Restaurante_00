@@ -28,7 +28,6 @@ import {
   subscribeExpenses, createExpense, deleteExpense,
   subscribeReviews, setReviewRead, deleteReview,
   subscribeEmployees, subscribeAttendance, updateEmployeeStatus,
-  subscribeTableCarts, clearTableCart,
 } from './lib/firestore'
 
 const adminNav = [
@@ -50,6 +49,15 @@ function startOfWeek(): number {
   return monday.getTime()
 }
 function startOfMonth(): number { const d = new Date(); d.setDate(1); d.setHours(0, 0, 0, 0); return d.getTime() }
+
+// Día calendario en America/Lima para una marca de tiempo (clave AAAA-MM-DD).
+// Evita el desfase UTC que movía compras de la noche al día anterior.
+function limaDayKey(ts: number): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ts))
+}
+function keyToDayMs(key: string): number {
+  return Date.UTC(Number(key.slice(0, 4)), Number(key.slice(5, 7)) - 1, Number(key.slice(8, 10)))
+}
 
 const fmtMoney = (n: number) => `S/ ${n.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 
@@ -133,7 +141,8 @@ function AdminDashboard() {
 
   const today = startOfToday()
   const paidPayments = payments.filter((p) => p.status === 'paid')
-  const todayPayments = paidPayments.filter((p) => p.createdAt >= today)
+  // Día de hoy en Lima: misma definición que usa el gráfico semanal.
+  const todayPayments = paidPayments.filter((p) => limaDayKey(p.createdAt) === limaDayKey(Date.now()))
   const salesToday = todayPayments.reduce((sum, p) => sum + p.amount, 0)
   const todayOrders = orders.filter((o) => o.createdAt >= today)
   const activeOrders = orders.filter((o) => !['paid', 'cancelled'].includes(o.status))
@@ -152,20 +161,20 @@ function AdminDashboard() {
     ['Ticket promedio', fmtMoney(avgTicket), `${paidPayments.length} cobros verificados`, 'spark-d'],
   ]
 
+  // Semana agrupada por día calendario de America/Lima (no por bloques
+  // de 24h en UTC), de lunes a domingo. El día resaltado es hoy en Lima.
   const weeklySales = useMemo(() => {
     const days = Array.from({ length: 7 }, () => 0)
-    const now = new Date()
-    const monday = new Date(now)
-    monday.setDate(now.getDate() - ((now.getDay() + 6) % 7))
-    monday.setHours(0, 0, 0, 0)
-    const mondayStart = monday.getTime()
+    const todayKey = limaDayKey(Date.now())
+    const todayIndex = (new Date(`${todayKey}T12:00:00Z`).getUTCDay() + 6) % 7
+    const mondayMs = keyToDayMs(todayKey) - todayIndex * 86400000
     for (const p of paidPayments) {
-      const dayIndex = Math.floor((p.createdAt - mondayStart) / 86400000)
+      const dayIndex = Math.floor((keyToDayMs(limaDayKey(p.createdAt)) - mondayMs) / 86400000)
       if (dayIndex >= 0 && dayIndex < 7) days[dayIndex] += p.amount
     }
     const weekTotal = days.reduce((s, v) => s + v, 0)
     const max = Math.max(...days, 1)
-    return { days, weekTotal, max }
+    return { days, weekTotal, max, todayIndex }
   }, [paidPayments])
 
   // Solo actividad de HOY (desde las 00:00 locales), en tiempo real.
@@ -216,7 +225,7 @@ function AdminDashboard() {
         <div className="panel-head"><div><p className="eyebrow">RENDIMIENTO</p><h2>Ventas de la semana</h2></div></div>
         <div className="chart-summary"><strong>{fmtMoney(weeklySales.weekTotal)}</strong><span>{paidPayments.length} cobros verificados</span></div>
         <div className="bar-chart">
-          {weeklySales.days.map((v, i) => <div className="bar-col" key={i}><div className="bar-track"><i style={{height: `${Math.round(v / weeklySales.max * 100)}%`}} className={i === 5 ? 'focus' : ''}/></div><span>{['Lun','Mar','Mié','Jue','Vie','Sáb','Dom'][i]}</span></div>)}
+          {weeklySales.days.map((v, i) => <div className="bar-col" key={i}><div className="bar-track"><i style={{height: `${Math.round(v / weeklySales.max * 100)}%`}} className={i === weeklySales.todayIndex ? 'focus' : ''}/></div><span>{['Lun','Mar','Mié','Jue','Vie','Sáb','Dom'][i]}</span></div>)}
         </div>
       </article>
       <article className="panel activity-panel">
@@ -1265,16 +1274,11 @@ function KitchenApp({ role }: { role: Role }) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
-  // Carritos sin enviar guardados por mesa (mesas/mesa_{numero}):
-  // cocina puede finalizar y limpiar la mesa directamente.
-  const [carts, setCarts] = useState<TableCart[]>([])
-  const [clearing, setClearing] = useState<string | null>(null)
 
   useEffect(() => {
     const unsubO = subscribeOrders((items) => { setOrders(items); setLoading(false) }, setError)
     const unsubT = subscribeTables(setTables, setError)
-    const unsubC = subscribeTableCarts(setCarts, setError)
-    return () => { unsubO(); unsubT(); unsubC() }
+    return () => { unsubO(); unsubT() }
   }, [])
 
   const newOrders = orders.filter((o) => ['pending_review', 'accepted'].includes(o.status))
@@ -1287,18 +1291,6 @@ function KitchenApp({ role }: { role: Role }) {
       await updateOrderStatus(id, status)
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Error al actualizar el pedido.')
-    }
-  }
-
-  const handleClearTable = async (tableNumber: string) => {
-    setClearing(tableNumber)
-    setActionError(null)
-    try {
-      await clearTableCart(tableNumber)
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Error al limpiar la mesa.')
-    } finally {
-      setClearing(null)
     }
   }
 
@@ -1332,23 +1324,6 @@ function KitchenApp({ role }: { role: Role }) {
         </div>
       </section>)}
       </div>}
-      <section className="cash-section" style={{ marginTop: 15 }}>
-        <div className="section-title"><div><p className="eyebrow">CARRITOS SIN ENVIAR</p><h1>Clientes con pedido a medio elegir</h1></div><span className="live"><i /> {carts.filter((c) => c.items.length > 0).length} mesas</span></div>
-        {carts.filter((c) => c.items.length > 0).length === 0 ? <div className="empty-state"><p>No hay carritos guardados por mesa.</p></div> :
-        carts.filter((c) => c.items.length > 0).map((c) => <article className="cash-card" key={c.id}>
-          <div className="cash-card-num">{c.tableNumber}</div>
-          <div className="cash-card-info">
-            <strong>Mesa {c.tableNumber} · carrito sin enviar</strong>
-            <small>{c.items.reduce((s, i) => s + i.quantity, 0)} productos sin confirmar</small>
-            <ul className="cash-order-items">{c.items.map((item, i) => <li key={i}><b>{item.quantity}×</b> {item.name}</li>)}</ul>
-          </div>
-          <div className="cash-card-right">
-            <button className="cash-table-pay" disabled={clearing === c.tableNumber} onClick={() => handleClearTable(c.tableNumber)}>
-              {clearing === c.tableNumber ? 'Limpiando…' : 'Finalizar y limpiar mesa'}
-            </button>
-          </div>
-        </article>)}
-      </section>
     </main><LogoutButton role={role} />
   </div>
 }
