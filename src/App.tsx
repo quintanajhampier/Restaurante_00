@@ -8,6 +8,7 @@ import { LoginScreen } from './components/LoginScreen'
 import { useFeed } from './lib/liveStore'
 import { formatTableNumber } from './ClientApp'
 import { Toast, useToast } from './components/Toast'
+import { RetentionTimer, RETENTION_WARNING } from './components/RetentionTimer'
 import { subscribeReportCycle, daysRemaining, CYCLE_WARN_DAYS, archiveCycleData, startNewCycle, type ReportCycle } from './lib/reportCycle'
 import { subscribeCashCycle, cashDaysRemaining, CASH_CYCLE_WARN_DAYS, archivePaymentsBefore, startNewCashCycle, type CashCycle } from './lib/cashCycle'
 import { generateCashPdf } from './lib/cashPdf'
@@ -607,6 +608,10 @@ function ExpensesView() {
   const [range, setRange] = useState<'day' | 'week' | 'month'>('month')
   const [viewing, setViewing] = useState<Expense | null>(null)
   const [deleting, setDeleting] = useState<Expense | null>(null)
+  // Los gastos se archivan junto con los pagos al cerrar el ciclo de
+  // 40 días (mismo ciclo de reportes), así que comparten su cronómetro.
+  const [cycle, setCycle] = useState<ReportCycle | null>(null)
+  useEffect(() => subscribeReportCycle(setCycle), [])
 
   const from = range === 'day' ? startOfToday() : range === 'week' ? startOfWeek() : startOfMonth()
   const inRange = expenses.filter((e) => e.createdAt >= from)
@@ -638,6 +643,7 @@ function ExpensesView() {
         <button className="secondary" onClick={downloadPdf}><Icon name="download"/> Descargar PDF</button>
         <button className="primary" onClick={() => setShowForm(true)}><Icon name="plus"/> Nuevo registro</button>
       </div>
+      <RetentionTimer startedAt={cycle?.startedAt ?? null} label="Ciclo de gastos" />
     </div>
     <div className="report-strip" style={{ marginBottom: 14 }}>
       <div><span>{`GASTOS · ${RANGE_LABELS[range].toUpperCase()}`}</span><strong style={{ color: '#b44f35' }}>{fmtMoney(total)}</strong></div>
@@ -648,7 +654,7 @@ function ExpensesView() {
     <div className="table-card">
       <div className="data-row data-head" style={{ gridTemplateColumns: '1fr 1.4fr 1fr .8fr .8fr 80px' }}><span>FECHA</span><span>INGREDIENTE / INSUMO</span><span>PROVEEDOR</span><span>CANTIDAD</span><span>TOTAL</span><span></span></div>
       {inRange.length === 0 ? <div className="empty-state"><p>No hay gastos en este período. Usa "Nuevo registro" para agregar el primero.</p></div> :
-      inRange.map((e) => <div className="data-row" key={e.id} style={{ gridTemplateColumns: '1fr 1.4fr 1fr .8fr .8fr 80px' }}>
+      <div className="scroll-area">{inRange.map((e) => <div className="data-row" key={e.id} style={{ gridTemplateColumns: '1fr 1.4fr 1fr .8fr .8fr 80px' }}>
         <span>{e.date}</span>
         <span className="product-cell"><span><strong className="cell-truncate">{e.ingredient}</strong><small className="cell-truncate">{e.description}</small></span></span>
         <span className="cell-truncate">{e.supplier}</span>
@@ -659,6 +665,7 @@ function ExpensesView() {
           <button className="icon-button" title="Eliminar" onClick={() => setDeleting(e)}><Icon name="trash" size={14}/></button>
         </div>
       </div>)}
+      </div>
     </div>}
     {showForm && <ExpenseForm onClose={() => setShowForm(false)} />}
     {viewing && <ExpenseDetailModal expense={viewing} onClose={() => setViewing(null)} />}
@@ -1038,16 +1045,14 @@ function ReportsView() {
         </button>)}
       </div>
       <button className="primary" onClick={downloadPdf}><Icon name="download"/> Descargar PDF</button>
+      <RetentionTimer startedAt={cycle?.startedAt ?? null} label="Ciclo de reportes" />
     </div>
     {remaining <= CYCLE_WARN_DAYS && <div className="cycle-banner">
       <div>
-        <strong>Aviso:</strong> Los reportes de venta se eliminarán automáticamente en {remaining} días. Descarga tu reporte en PDF antes del reinicio.
+        <strong>Aviso:</strong> {RETENTION_WARNING} Los reportes de venta se eliminan en {remaining} día{remaining === 1 ? '' : 's'}.
       </div>
       <button className="cycle-banner-button" onClick={downloadPdf}><Icon name="download" size={14}/> Descargar PDF</button>
     </div>}
-    <div className="cycle-indicator">
-      <Icon name="clock" size={12}/> Ciclo de reportes: {remaining} días para el reinicio automático
-    </div>
     {loading ? <div className="loading-state"><div className="login-spinner"/><p>Cargando reportes…</p></div> :
     <>
     {archiving && <div className="cycle-indicator" style={{ color: '#b44f35' }}>Reiniciando ciclo de reportes…</div>}
@@ -1069,12 +1074,14 @@ function ReportsView() {
       {salesDetail.length === 0 ? <div className="empty-state"><p>No hay ventas pagadas en este período.</p></div> :
       <div className="table-card">
         <div className="data-row data-head" style={{ gridTemplateColumns: '1.4fr 1fr 1fr .9fr' }}><span>FECHA Y HORA</span><span>MESA</span><span>CANTIDAD DE PRODUCTOS</span><span>TOTAL</span></div>
+        <div className="scroll-area">
         {salesDetail.map((s) => <div className="data-row" key={s.id} style={{ gridTemplateColumns: '1.4fr 1fr 1fr .9fr' }}>
           <span>{s.date}</span>
           <span>{s.table}</span>
           <span>{s.quantity}</span>
           <strong>{fmtMoney(s.total)}</strong>
         </div>)}
+        </div>
       </div>}
     </div>
     </>}
@@ -1201,21 +1208,20 @@ function ReviewsView() {
         <button className="primary" onClick={() => downloadReviewsTxt(filtered)}><Icon name="download" size={14} /> Descargar comentarios</button>
         <button className="primary" onClick={() => generateReviewsPdf(filtered)}><Icon name="download" size={14} /> Descargar PDF</button>
       </div>
+      <RetentionTimer startedAt={cycle?.startedAt ?? null} label="Ciclo de reseñas" />
     </div>
     {remaining <= REVIEW_CYCLE_WARN_DAYS && <div className="cycle-banner">
       <div>
-        <strong>Aviso:</strong> Las reseñas de este ciclo se eliminarán automáticamente en {remaining} día{remaining === 1 ? '' : 's'}. Descarga los comentarios antes del reinicio.
+        <strong>Aviso:</strong> {RETENTION_WARNING} Las reseñas de este ciclo se eliminan en {remaining} día{remaining === 1 ? '' : 's'}.
       </div>
       <button className="cycle-banner-button" onClick={() => downloadReviewsTxt(reviews)}><Icon name="download" size={14} /> Descargar antes de borrar</button>
     </div>}
-    <div className="cycle-indicator">
-      <Icon name="clock" size={12} /> Ciclo de reseñas: {remaining} día{remaining === 1 ? '' : 's'} para el borrado automático · {unreadCount} sin leer
-    </div>
     <ErrorBanner message={error} onClose={() => setError(null)} />
     {loading ? <div className="loading-state"><div className="login-spinner"/><p>Cargando reseñas…</p></div> :
     filtered.length === 0 ? <div className="empty-state"><p>No hay reseñas {filter === 'all' ? '' : 'de este tipo'}. Las que envíen los clientes aparecerán aquí en tiempo real.</p></div> :
     <div className="table-card">
       <div className="data-row data-head" style={{ gridTemplateColumns: '1.2fr .6fr 2.2fr .7fr .5fr' }}><span>TIPO</span><span>MESA</span><span>MENSAJE</span><span>ESTADO</span><span></span></div>
+      <div className="scroll-area">
       {grouped.map(([dateKey, items]) => <div key={dateKey}>
         <div className="review-date-head">{dateKey}</div>
         {items.map((r) => <div className="data-row" key={r.id} style={{ gridTemplateColumns: '1.2fr .6fr 2.2fr .7fr .5fr', opacity: r.isRead ? 1 : 1 }}>
@@ -1233,6 +1239,7 @@ function ReviewsView() {
           </div>
         </div>)}
       </div>)}
+      </div>
     </div>}
     {viewing && <ReviewDetailModal review={viewing} onClose={() => setViewing(null)} onToggleRead={handleToggleRead} />}
     {deleting && <div className="review-modal-backdrop" onClick={() => !busy && setDeleting(null)}>
@@ -1497,13 +1504,14 @@ function CashierApp({ role }: { role: Role }) {
       <section className="cash-cycle-box">
         <div className="cash-cycle-info">
           <Icon name="clock" size={14} />
-          <span>Ciclo de cobros: los registros se eliminan automáticamente cada 40 días. Quedan <strong>{cashRemaining} días</strong>.</span>
+          <span>Ciclo de cobros: los registros se eliminan automáticamente cada 40 días.</span>
         </div>
+        <RetentionTimer startedAt={cashCycle?.startedAt ?? null} label="Ciclo de cobros" />
         <button className="cash-cycle-download" onClick={downloadCashPdf}><Icon name="download" size={14} /> Descargar cobros en PDF</button>
       </section>
       {cashRemaining <= CASH_CYCLE_WARN_DAYS && <div className="cycle-banner">
         <div>
-          <strong>Aviso:</strong> Los cobros de este ciclo se eliminarán automáticamente en {cashRemaining} día{cashRemaining === 1 ? '' : 's'}. Descarga el PDF antes del reinicio.
+          <strong>Aviso:</strong> {RETENTION_WARNING} Los cobros de este ciclo se eliminan en {cashRemaining} día{cashRemaining === 1 ? '' : 's'}.
         </div>
         <button className="cycle-banner-button" onClick={downloadCashPdf}><Icon name="download" size={14}/> Descargar PDF</button>
       </div>}
@@ -1520,7 +1528,8 @@ function CashierApp({ role }: { role: Role }) {
         <div className="section-title"><div><p className="eyebrow">CUENTAS ABIERTAS</p><h1>Mesas por cobrar</h1></div><span className="live"><i /> {tableAccounts.length} {tableAccounts.length === 1 ? 'mesa abierta' : 'mesas abiertas'}</span></div>
         {loading ? <div className="loading-state"><div className="login-spinner" /><p>Cargando cuentas…</p></div> :
         tableAccounts.length === 0 ? <div className="empty-requests"><div><Icon name="check" /></div><h3>Todas las cuentas están al día</h3><p>Las mesas con pedidos pendientes de pago aparecerán aquí en tiempo real.</p></div> :
-        tableAccounts.map((acc) => <article className="cash-card" key={acc.tableId}>
+        <div className="scroll-area">
+        {tableAccounts.map((acc) => <article className="cash-card" key={acc.tableId}>
           <div className="cash-card-num">{acc.tableNumber}</div>
           <div className="cash-card-info">
             <strong>Mesa {acc.tableNumber} · {acc.orders.length} {acc.orders.length === 1 ? 'pedido' : 'pedidos'}</strong>
@@ -1534,12 +1543,14 @@ function CashierApp({ role }: { role: Role }) {
             </button>
           </div>
         </article>)}
+        </div>}
       </section>
 
       <section className="cash-section">
         <div className="section-title"><div><p className="eyebrow">POR VERIFICAR</p><h1>Comprobantes Yape</h1></div><span className="live"><i /> {pendingYape.length} pendientes</span></div>
         {pendingYape.length === 0 ? <div className="empty-state"><p>No hay comprobantes pendientes.</p></div> :
-        pendingYape.map((p) => {
+        <div className="scroll-area">
+        {pendingYape.map((p) => {
           const order = orders.find((o) => o.id === p.orderId)
           const table = tables.find((t) => t.id === order?.tableId)
           return <article className="cash-card" key={p.id}>
@@ -1557,12 +1568,14 @@ function CashierApp({ role }: { role: Role }) {
             </div>
           </article>
         })}
+        </div>}
       </section>
 
       <section className="cash-section">
         <div className="section-title"><div><p className="eyebrow">HISTORIAL</p><h1>Últimos pagos procesados</h1></div></div>
         {history.length === 0 ? <div className="empty-state"><p>Sin pagos procesados todavía.</p></div> :
-        history.map((p) => {
+        <div className="scroll-area">
+        {history.map((p) => {
           const order = orders.find((o) => o.id === p.orderId)
           const table = tables.find((t) => t.id === order?.tableId)
           return <div className={`cash-history-row ${p.status !== 'paid' ? 'rejected' : ''}`} key={p.id}>
@@ -1575,6 +1588,7 @@ function CashierApp({ role }: { role: Role }) {
             <span className={`pay-state ${p.status === 'paid' ? 'ok' : 'bad'}`}>{p.status === 'paid' ? 'Pagado' : 'Rechazado'}</span>
           </div>
         })}
+        </div>}
       </section>
 
       {error && <ErrorBanner message={error} onClose={() => setError(null)} />}
@@ -1633,7 +1647,6 @@ function WaiterApp({ role }: { role: Role }) {
   const active = requests.filter((r) => r.status !== 'done')
   const completed = requests.filter((r) => r.status === 'done')
   const readyOrders = orders.filter((o) => o.status === 'ready')
-  const activeOrders = orders.filter((o) => !['paid', 'cancelled', 'delivered'].includes(o.status))
 
   // Un bloque por mesa y ronda: los pedidos listos de la misma cuenta
   // se consolidan en una sola tarjeta, salvo que estén separados más
@@ -1730,8 +1743,7 @@ function WaiterApp({ role }: { role: Role }) {
         </article>)}
       </section>
       <aside className="waiter-side">
-        <div className="recent-card"><div><h2>Atendidas recientemente</h2><Icon name="check" /></div><div className="recent-list">{attendedToday.length === 0 ? <p className="recent-empty">Sin atenciones registradas hoy.</p> : attendedToday.map((item) => <p key={item.id}><span><strong>Mesa {item.tableNumber} · {item.request}</strong><small>{new Date(item.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</small></span><i><Icon name="check" size={12} /></i></p>)}</div></div>
-        <div className="service-tip"><Icon name="bell" /><div><strong>Pedidos activos</strong><p>{activeOrders.length} pedidos en curso. Los listos de cocina aparecen arriba para entregar de inmediato.</p></div></div>
+        <div className="recent-card"><div><h2>Atendidas recientemente</h2><Icon name="check" /></div><div className="recent-list">{attendedToday.length === 0 ? <p className="recent-empty">Sin atenciones registradas hoy.</p> : attendedToday.map((item) => <p key={item.id}><span><strong>Mesa {item.tableNumber} · {item.request}</strong><small>{new Date(item.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</small></span><i><Icon name="check" size={14} /></i></p>)}</div></div>
       </aside>
       </div>
     </main><LogoutButton role={role} />
