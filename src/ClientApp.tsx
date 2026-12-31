@@ -313,25 +313,41 @@ export function ClientApp({ role }: { role: Role }) {
     })
   }, [cart, selectedTableNumber, tableNumberReady])
 
-  // Un pedido activo de esta mesa se pagó: Caja cerró la cuenta, así
-  // que limpiamos la sesión guardada, el carrito en la nube (mesas/
-  // mesa_{numero}) y el local para el siguiente comensal.
+  // Cierre de cuenta: cuando un pedido ACTIVO de esta mesa pasa a
+  // pagado/cancelado en vivo (Caja cobró), se limpian el carrito (local
+  // y en la nube), la sesión guardada y el estado de la pantalla. Se
+  // detecta por transición de estado, no por presencia de pedidos
+  // pagados: así los cobros históricos de la mesa no expulsan al
+  // comensal que vuelve a entrar con el QR de la misma mesa.
+  const seenOrderStatus = useRef(new Map<string, string>())
   useEffect(() => {
-    if (!selectedTable) return
-    const paidOrCancelled = orders.some(
-      (o) => o.tableId === selectedTable && ['paid', 'cancelled'].includes(o.status),
-    )
-    const stillActive = orders.some(
-      (o) => o.tableId === selectedTable && !['paid', 'cancelled'].includes(o.status),
-    )
-    if (paidOrCancelled && !stillActive) {
+    if (!selectedTable) {
+      // Sin mesa activa solo se registran estados, sin limpiar nada.
+      for (const o of orders) seenOrderStatus.current.set(o.id, o.status)
+      return
+    }
+    const tableOrders = orders.filter((o) => o.tableId === selectedTable)
+    const justClosed = tableOrders.some((o) => {
+      const prev = seenOrderStatus.current.get(o.id)
+      return prev !== undefined && !['paid', 'cancelled'].includes(prev) && ['paid', 'cancelled'].includes(o.status)
+    })
+    const stillActive = tableOrders.some((o) => !['paid', 'cancelled'].includes(o.status))
+    for (const o of tableOrders) seenOrderStatus.current.set(o.id, o.status)
+    if (justClosed && !stillActive) {
       clearClientTableData()
       if (selectedTableNumber) void clearTableCart(selectedTableNumber).catch(() => {})
       setCart([])
       setOrderNote('')
-      setSelectedTable('')
+      setSent(false)
+      setDetail(null)
+      setTab('menu')
+      // Si el enlace trae el QR válido de esta mesa, la carta se reabre
+      // limpia en la misma mesa (sin pantalla de escaneo intermedia).
+      const qrToken = readQrToken()
+      const match = qrToken ? tables.find((t) => t.token === qrToken || t.id === qrToken) : undefined
+      setSelectedTable(match ? match.id : '')
     }
-  }, [orders, selectedTable, selectedTableNumber])
+  }, [orders, selectedTable, selectedTableNumber, tables])
 
   // Restaurar la mesa: primero el enlace QR (?mesa=<token>), luego la
   // sesión guardada en este navegador. La sesión en localStorage NO se
