@@ -8,7 +8,6 @@ import type { Firestore } from 'firebase/firestore'
 const db = dbNullable as Firestore
 
 export const CASH_CYCLE_DAYS = 40
-export const CASH_CYCLE_WARN_DAYS = 5
 export const CASH_CYCLE_DOC_ID = 'current'
 
 export interface CashCycle {

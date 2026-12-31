@@ -7,8 +7,7 @@ import type { Firestore } from 'firebase/firestore'
 
 const db = dbNullable as Firestore
 
-export const CYCLE_DAYS = 50
-export const CYCLE_WARN_DAYS = 15
+export const CYCLE_DAYS = 40
 export const CYCLE_DOC_ID = 'current'
 
 export interface ReportCycle {
@@ -36,7 +35,7 @@ export async function ensureReportCycle(): Promise<ReportCycle> {
  * Suscripción en vivo al ciclo de reportes. Si no existe aún, lo crea.
  * Si la lectura falla (permisos, conexión), falla en silencio: el
  * cálculo local de daysRemaining(null) ya devuelve el ciclo completo
- * de 50 días, sin mostrar alerta roja al usuario.
+ * de 40 días, sin mostrar alerta roja al usuario.
  */
 export function subscribeReportCycle(
   onData: (cycle: ReportCycle | null) => void,
@@ -61,7 +60,7 @@ export function subscribeReportCycle(
 
 /**
  * Archiva (borra) pagos y gastos anteriores a la fecha indicada,
- * al cerrar un ciclo de 50 días. Nunca borra nada dentro del rango
+ * al cerrar un ciclo de 40 días. Nunca borra nada dentro del rango
  * del ciclo actual.
  */
 export async function archiveCycleData(cycleStart: number): Promise<void> {

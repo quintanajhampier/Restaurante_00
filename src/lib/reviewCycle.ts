@@ -4,10 +4,9 @@ import type { Firestore } from 'firebase/firestore'
 
 const db = dbNullable as Firestore
 
-// Ciclo de reseñas: cada 30 días se archivan las del ciclo anterior.
+// Ciclo de reseñas: cada 40 días se archivan las del ciclo anterior.
 // La fecha de inicio vive en la base de datos (review_cycles/current).
-export const REVIEW_CYCLE_DAYS = 30
-export const REVIEW_CYCLE_WARN_DAYS = 10
+export const REVIEW_CYCLE_DAYS = 40
 export const REVIEW_CYCLE_DOC_ID = 'current'
 
 export interface ReviewCycle {

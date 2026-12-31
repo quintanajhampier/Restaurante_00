@@ -539,3 +539,61 @@
 .review-date-head { font: 800 10px Manrope; letter-spacing: 1.2px; color: #8a897f; padding: 14px 18px 6px; border-bottom: 1px solid #eeede6; text-transform: uppercase; }
 .review-modal-actions button:disabled { opacity: .6; cursor: wait; }
 @media (prefers-reduced-motion: reduce) { .review-modal { animation: none; } }
+
+/* ============================================================
+   CRONÓMETRO DE RETENCIÓN (40 días): cuadradito visible al
+   costado, unificado en Caja, Ventas, Reseñas y Gastos.
+   ============================================================ */
+.retention-timer {
+  flex: none;
+  align-self: flex-start;
+  width: 150px;
+  border: 1px solid #dcdad2;
+  background: #fff;
+  border-radius: 12px;
+  padding: 10px 12px;
+  text-align: center;
+}
+.retention-timer .retention-clock {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font: 800 17px Manrope;
+  color: #282c27;
+}
+.retention-timer .retention-clock small { font-size: 10px; font-weight: 700; color: #8a897f; margin: 0 4px 0 1px; }
+.retention-timer small { display: block; margin-top: 3px; font-size: 9px; font-weight: 700; letter-spacing: .4px; color: #8a897f; text-transform: uppercase; }
+.retention-timer p { display: none; }
+.retention-timer.warn { background: #c02626; border-color: #c02626; }
+.retention-timer.warn .retention-clock { color: #fff; }
+.retention-timer.warn .retention-clock small { color: #ffd6d6; }
+.retention-timer.warn small { color: #ffe3e3; }
+.retention-timer.warn p {
+  display: block;
+  margin: 8px 0 0;
+  font-size: 9.5px;
+  line-height: 1.45;
+  font-weight: 700;
+  color: #fff;
+}
+
+/* Scroll vertical en las listas y tablas de los paneles */
+.module-view .table-card { max-height: 560px; overflow-y: auto; }
+.module-view .table-card .data-head { position: sticky; top: 0; background: #fbfaf6; z-index: 2; }
+.cashier-main .cash-section { max-height: 560px; overflow-y: auto; }
+.request-feed { max-height: 640px; overflow-y: auto; }
+
+/* ============================================================
+   PANEL DEL MOZO: tarjeta "Atendidas recientemente" más grande
+   (queda más ancha y con letra legible, sin quedar encajada)
+   ============================================================ */
+.waiter-layout { grid-template-columns: minmax(0, 1.2fr) minmax(320px, .8fr); }
+.recent-card { padding: 20px 22px; }
+.recent-card h2 { font: 800 17px Manrope; letter-spacing: -.3px; }
+.recent-card h2 ~ svg { width: 20px; height: 20px; }
+.recent-list p { padding: 13px 0; }
+.recent-list p strong { font-size: 14px; line-height: 1.4; }
+.recent-list p small { font-size: 12px; }
+.recent-list p > i { width: 26px; height: 26px; }
+.recent-empty { font-size: 13px; }

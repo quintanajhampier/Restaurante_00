@@ -6,12 +6,13 @@ import { useAuth } from './lib/auth'
 import { firebaseInitError } from './lib/firebase'
 import { LoginScreen } from './components/LoginScreen'
 import { useFeed } from './lib/liveStore'
+import { RetentionTimer } from './components/RetentionTimer'
 import { formatTableNumber } from './ClientApp'
 import { Toast, useToast } from './components/Toast'
-import { subscribeReportCycle, daysRemaining, CYCLE_WARN_DAYS, archiveCycleData, startNewCycle, type ReportCycle } from './lib/reportCycle'
-import { subscribeCashCycle, cashDaysRemaining, CASH_CYCLE_WARN_DAYS, archivePaymentsBefore, startNewCashCycle, type CashCycle } from './lib/cashCycle'
+import { subscribeReportCycle, daysRemaining, archiveCycleData, startNewCycle, type ReportCycle } from './lib/reportCycle'
+import { subscribeCashCycle, cashDaysRemaining, archivePaymentsBefore, startNewCashCycle, type CashCycle } from './lib/cashCycle'
 import { generateCashPdf } from './lib/cashPdf'
-import { subscribeReviewCycle, reviewDaysRemaining, REVIEW_CYCLE_WARN_DAYS, archiveReviewsBefore, startNewReviewCycle, type ReviewCycle } from './lib/reviewCycle'
+import { subscribeReviewCycle, reviewDaysRemaining, archiveReviewsBefore, startNewReviewCycle, type ReviewCycle } from './lib/reviewCycle'
 import { downloadReviewsTxt, generateReviewsPdf } from './lib/reviewExports'
 import { generateReportPdf } from './lib/reportPdf'
 import { generateExpensePdf } from './lib/expensePdf'
@@ -607,6 +608,10 @@ function ExpensesView() {
   const [range, setRange] = useState<'day' | 'week' | 'month'>('month')
   const [viewing, setViewing] = useState<Expense | null>(null)
   const [deleting, setDeleting] = useState<Expense | null>(null)
+  // El ciclo de retención de gastos comparte la fecha de inicio del ciclo
+  // de reportes (misma ventana de 40 días para todo lo administrativo).
+  const [cycle, setCycle] = useState<ReportCycle | null>(null)
+  useEffect(() => subscribeReportCycle(setCycle), [])
 
   const from = range === 'day' ? startOfToday() : range === 'week' ? startOfWeek() : startOfMonth()
   const inRange = expenses.filter((e) => e.createdAt >= from)
@@ -638,6 +643,9 @@ function ExpensesView() {
         <button className="secondary" onClick={downloadPdf}><Icon name="download"/> Descargar PDF</button>
         <button className="primary" onClick={() => setShowForm(true)}><Icon name="plus"/> Nuevo registro</button>
       </div>
+    </div>
+    <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 10 }}>
+      <RetentionTimer startedAt={cycle?.startedAt ?? null} label="Gastos e insumos" />
     </div>
     <div className="report-strip" style={{ marginBottom: 14 }}>
       <div><span>{`GASTOS · ${RANGE_LABELS[range].toUpperCase()}`}</span><strong style={{ color: '#b44f35' }}>{fmtMoney(total)}</strong></div>
@@ -1008,8 +1016,8 @@ function ReportsView() {
     })
   }
 
-  // Ciclo de 50 días: contador e inicio automático del ciclo nuevo
-  // con archivado de lo anterior cuando se cumplen los 50 días.
+  // Ciclo de 40 días: contador e inicio automático del ciclo nuevo
+  // con archivado de lo anterior cuando se cumplen los 40 días.
   const remaining = daysRemaining(cycle)
   const cycleExpired = cycle !== null && remaining === 0
   useEffect(() => {
@@ -1039,14 +1047,8 @@ function ReportsView() {
       </div>
       <button className="primary" onClick={downloadPdf}><Icon name="download"/> Descargar PDF</button>
     </div>
-    {remaining <= CYCLE_WARN_DAYS && <div className="cycle-banner">
-      <div>
-        <strong>Aviso:</strong> Los reportes de venta se eliminarán automáticamente en {remaining} días. Descarga tu reporte en PDF antes del reinicio.
-      </div>
-      <button className="cycle-banner-button" onClick={downloadPdf}><Icon name="download" size={14}/> Descargar PDF</button>
-    </div>}
-    <div className="cycle-indicator">
-      <Icon name="clock" size={12}/> Ciclo de reportes: {remaining} días para el reinicio automático
+    <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 10 }}>
+      <RetentionTimer startedAt={cycle?.startedAt ?? null} label="Ventas y reportes" />
     </div>
     {loading ? <div className="loading-state"><div className="login-spinner"/><p>Cargando reportes…</p></div> :
     <>
@@ -1129,7 +1131,6 @@ function ReviewsView() {
 
   const kindLabel = new Map<string, string>(REVIEW_KINDS.map((k) => [k.id, k.name]))
   const filtered = filter === 'all' ? reviews : reviews.filter((r) => r.kind === filter)
-  const unreadCount = filtered.filter((r) => !r.isRead).length
 
   // Agrupar por fecha (más recientes arriba ya viene del orden del listener)
   const grouped = useMemo(() => {
@@ -1169,7 +1170,7 @@ function ReviewsView() {
     }
   }
 
-  // Ciclo de 30 días: al cumplirse, archiva las reseñas del ciclo
+  // Ciclo de 40 días: al cumplirse, archiva las reseñas del ciclo
   // anterior e inicia el nuevo ciclo.
   const remaining = reviewDaysRemaining(cycle)
   const cycleExpired = cycle !== null && remaining === 0
@@ -1202,14 +1203,8 @@ function ReviewsView() {
         <button className="primary" onClick={() => generateReviewsPdf(filtered)}><Icon name="download" size={14} /> Descargar PDF</button>
       </div>
     </div>
-    {remaining <= REVIEW_CYCLE_WARN_DAYS && <div className="cycle-banner">
-      <div>
-        <strong>Aviso:</strong> Las reseñas de este ciclo se eliminarán automáticamente en {remaining} día{remaining === 1 ? '' : 's'}. Descarga los comentarios antes del reinicio.
-      </div>
-      <button className="cycle-banner-button" onClick={() => downloadReviewsTxt(reviews)}><Icon name="download" size={14} /> Descargar antes de borrar</button>
-    </div>}
-    <div className="cycle-indicator">
-      <Icon name="clock" size={12} /> Ciclo de reseñas: {remaining} día{remaining === 1 ? '' : 's'} para el borrado automático · {unreadCount} sin leer
+    <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 10 }}>
+      <RetentionTimer startedAt={cycle?.startedAt ?? null} label="Reseñas privadas" />
     </div>
     <ErrorBanner message={error} onClose={() => setError(null)} />
     {loading ? <div className="loading-state"><div className="login-spinner"/><p>Cargando reseñas…</p></div> :
@@ -1444,6 +1439,7 @@ function CashierApp({ role }: { role: Role }) {
 
   // Ciclo de cobros de 40 días: contador, reinicio automático con
   // archivado de pagos anteriores y descarga PDF para el dueño.
+  // La fecha de inicio del ciclo de gastos es la del propio ciclo de cobros.
   const cashRemaining = cashDaysRemaining(cashCycle)
   const cashCycleExpired = cashCycle !== null && cashRemaining === 0
   useEffect(() => {
@@ -1499,14 +1495,9 @@ function CashierApp({ role }: { role: Role }) {
           <Icon name="clock" size={14} />
           <span>Ciclo de cobros: los registros se eliminan automáticamente cada 40 días. Quedan <strong>{cashRemaining} días</strong>.</span>
         </div>
+        <RetentionTimer startedAt={cashCycle?.startedAt ?? null} label="Ciclo de cobros" />
         <button className="cash-cycle-download" onClick={downloadCashPdf}><Icon name="download" size={14} /> Descargar cobros en PDF</button>
       </section>
-      {cashRemaining <= CASH_CYCLE_WARN_DAYS && <div className="cycle-banner">
-        <div>
-          <strong>Aviso:</strong> Los cobros de este ciclo se eliminarán automáticamente en {cashRemaining} día{cashRemaining === 1 ? '' : 's'}. Descarga el PDF antes del reinicio.
-        </div>
-        <button className="cycle-banner-button" onClick={downloadCashPdf}><Icon name="download" size={14}/> Descargar PDF</button>
-      </div>}
       {archivingCash && <div className="cycle-indicator" style={{ color: '#b44f35' }}>Reiniciando ciclo de cobros…</div>}
       <section className="cash-summary" aria-label="Arqueo del turno">
         <article className="cash-stat cash-stat-cash"><span>Efectivo</span><strong>{fmtMoney(cashToday)}</strong></article>
@@ -1633,7 +1624,6 @@ function WaiterApp({ role }: { role: Role }) {
   const active = requests.filter((r) => r.status !== 'done')
   const completed = requests.filter((r) => r.status === 'done')
   const readyOrders = orders.filter((o) => o.status === 'ready')
-  const activeOrders = orders.filter((o) => !['paid', 'cancelled', 'delivered'].includes(o.status))
 
   // Un bloque por mesa y ronda: los pedidos listos de la misma cuenta
   // se consolidan en una sola tarjeta, salvo que estén separados más
@@ -1731,7 +1721,6 @@ function WaiterApp({ role }: { role: Role }) {
       </section>
       <aside className="waiter-side">
         <div className="recent-card"><div><h2>Atendidas recientemente</h2><Icon name="check" /></div><div className="recent-list">{attendedToday.length === 0 ? <p className="recent-empty">Sin atenciones registradas hoy.</p> : attendedToday.map((item) => <p key={item.id}><span><strong>Mesa {item.tableNumber} · {item.request}</strong><small>{new Date(item.createdAt).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' })}</small></span><i><Icon name="check" size={12} /></i></p>)}</div></div>
-        <div className="service-tip"><Icon name="bell" /><div><strong>Pedidos activos</strong><p>{activeOrders.length} pedidos en curso. Los listos de cocina aparecen arriba para entregar de inmediato.</p></div></div>
       </aside>
       </div>
     </main><LogoutButton role={role} />
