@@ -547,28 +547,34 @@
 .retention-timer {
   flex: none;
   align-self: flex-start;
-  width: 150px;
   border: 1px solid #dcdad2;
   background: #fff;
   border-radius: 12px;
-  padding: 10px 12px;
+  padding: 10px 14px;
   text-align: center;
 }
-.retention-timer .retention-clock {
+.retention-timer .retention-cells {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  font: 800 17px Manrope;
-  color: #282c27;
+  gap: 8px;
 }
-.retention-timer .retention-clock small { font-size: 10px; font-weight: 700; color: #8a897f; margin: 0 4px 0 1px; }
-.retention-timer small { display: block; margin-top: 3px; font-size: 9px; font-weight: 700; letter-spacing: .4px; color: #8a897f; text-transform: uppercase; }
+.retention-timer .retention-cells > i {
+  font: 800 20px Manrope;
+  font-style: normal;
+  color: #b6b3a7;
+  transform: translateY(-1px);
+}
+.retention-timer .retention-cell { display: flex; flex-direction: column; align-items: center; min-width: 40px; }
+.retention-timer .retention-cell strong { font: 800 20px Manrope; letter-spacing: .5px; color: #282c27; font-variant-numeric: tabular-nums; }
+.retention-timer .retention-cell small { font-size: 8.5px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; color: #8a897f; margin-top: 1px; }
+.retention-timer .retention-label { display: block; margin-top: 5px; font-size: 9px; font-weight: 700; letter-spacing: .4px; color: #8a897f; text-transform: uppercase; }
 .retention-timer p { display: none; }
 .retention-timer.warn { background: #c02626; border-color: #c02626; }
-.retention-timer.warn .retention-clock { color: #fff; }
-.retention-timer.warn .retention-clock small { color: #ffd6d6; }
-.retention-timer.warn small { color: #ffe3e3; }
+.retention-timer.warn .retention-cell strong { color: #fff; }
+.retention-timer.warn .retention-cells > i { color: #ffd6d6; }
+.retention-timer.warn .retention-cell small { color: #ffd6d6; }
+.retention-timer.warn .retention-label { color: #ffe3e3; }
 .retention-timer.warn p {
   display: block;
   margin: 8px 0 0;

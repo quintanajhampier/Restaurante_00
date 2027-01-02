@@ -6,7 +6,7 @@ import { useAuth } from './lib/auth'
 import { firebaseInitError } from './lib/firebase'
 import { LoginScreen } from './components/LoginScreen'
 import { useFeed } from './lib/liveStore'
-import { RetentionTimer } from './components/RetentionTimer'
+import { RetentionTimer, useMinuteTick } from './components/RetentionTimer'
 import { formatTableNumber } from './ClientApp'
 import { Toast, useToast } from './components/Toast'
 import { subscribeReportCycle, daysRemaining, archiveCycleData, startNewCycle, type ReportCycle } from './lib/reportCycle'
@@ -55,9 +55,6 @@ function startOfMonth(): number { const d = new Date(); d.setDate(1); d.setHours
 // Evita el desfase UTC que movía compras de la noche al día anterior.
 function limaDayKey(ts: number): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ts))
-}
-function keyToDayMs(key: string): number {
-  return Date.UTC(Number(key.slice(0, 4)), Number(key.slice(5, 7)) - 1, Number(key.slice(8, 10)))
 }
 
 const fmtMoney = (n: number) => `S/ ${n.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -162,21 +159,30 @@ function AdminDashboard() {
     ['Ticket promedio', fmtMoney(avgTicket), `${paidPayments.length} cobros verificados`, 'spark-d'],
   ]
 
-  // Semana agrupada por día calendario de America/Lima (no por bloques
-  // de 24h en UTC), de lunes a domingo. El día resaltado es hoy en Lima.
+  // Semana agrupada por día calendario de America/Lima (UTC-5, sin
+  // horario de verano), de lunes a domingo. Nunca se usa toISOString
+  // (UTC) para agrupar: cada cobro cae en la barra del día exacto en
+  // que se verificó en caja. El memo también depende del reloj vivo
+  // para que al cambiar el día en Lima se resalte la nueva columna.
+  const nowTick = useMinuteTick()
   const weeklySales = useMemo(() => {
     const days = Array.from({ length: 7 }, () => 0)
-    const todayKey = limaDayKey(Date.now())
-    const todayIndex = (new Date(`${todayKey}T12:00:00Z`).getUTCDay() + 6) % 7
-    const mondayMs = keyToDayMs(todayKey) - todayIndex * 86400000
+    const todayKey = limaDayKey(nowTick)
+    const [ty, tm, td] = todayKey.split('-').map(Number)
+    // Mediodía de Lima de hoy (= 17:00 UTC) para obtener el día de
+    // semana sin ambigüedad de huso horario.
+    const todayDow = new Date(Date.UTC(ty, tm - 1, td, 17)).getUTCDay()
+    const mondayUtc = Date.UTC(ty, tm - 1, td) - ((todayDow + 6) % 7) * 86400000
+    const todayIndex = (todayDow + 6) % 7
     for (const p of paidPayments) {
-      const dayIndex = Math.floor((keyToDayMs(limaDayKey(p.createdAt)) - mondayMs) / 86400000)
+      const [py, pm, pd] = limaDayKey(p.createdAt).split('-').map(Number)
+      const dayIndex = Math.round((Date.UTC(py, pm - 1, pd) - mondayUtc) / 86400000)
       if (dayIndex >= 0 && dayIndex < 7) days[dayIndex] += p.amount
     }
     const weekTotal = days.reduce((s, v) => s + v, 0)
     const max = Math.max(...days, 1)
     return { days, weekTotal, max, todayIndex }
-  }, [paidPayments])
+  }, [paidPayments, nowTick])
 
   // Solo actividad de HOY (desde las 00:00 locales), en tiempo real.
   const activity = orders.filter((o) => o.createdAt >= startOfToday()).map((o) => {
@@ -1018,7 +1024,9 @@ function ReportsView() {
 
   // Ciclo de 40 días: contador e inicio automático del ciclo nuevo
   // con archivado de lo anterior cuando se cumplen los 40 días.
-  const remaining = daysRemaining(cycle)
+  // El reloj de un minuto reevalúa el vencimiento sin recargar.
+  const nowTick = useMinuteTick()
+  const remaining = daysRemaining(cycle, nowTick)
   const cycleExpired = cycle !== null && remaining === 0
   useEffect(() => {
     if (!cycleExpired || archiving) return
@@ -1171,8 +1179,10 @@ function ReviewsView() {
   }
 
   // Ciclo de 40 días: al cumplirse, archiva las reseñas del ciclo
-  // anterior e inicia el nuevo ciclo.
-  const remaining = reviewDaysRemaining(cycle)
+  // anterior e inicia el nuevo ciclo. Reloj de un minuto para que el
+  // vencimiento se detecte solo, sin recargar la página.
+  const nowTick = useMinuteTick()
+  const remaining = reviewDaysRemaining(cycle, nowTick)
   const cycleExpired = cycle !== null && remaining === 0
   useEffect(() => {
     if (!cycleExpired || archiving) return
@@ -1440,7 +1450,8 @@ function CashierApp({ role }: { role: Role }) {
   // Ciclo de cobros de 40 días: contador, reinicio automático con
   // archivado de pagos anteriores y descarga PDF para el dueño.
   // La fecha de inicio del ciclo de gastos es la del propio ciclo de cobros.
-  const cashRemaining = cashDaysRemaining(cashCycle)
+  const nowTick = useMinuteTick()
+  const cashRemaining = cashDaysRemaining(cashCycle, nowTick)
   const cashCycleExpired = cashCycle !== null && cashRemaining === 0
   useEffect(() => {
     if (!cashCycleExpired || archivingCash) return
@@ -1493,7 +1504,7 @@ function CashierApp({ role }: { role: Role }) {
       <section className="cash-cycle-box">
         <div className="cash-cycle-info">
           <Icon name="clock" size={14} />
-          <span>Ciclo de cobros: los registros se eliminan automáticamente cada 40 días. Quedan <strong>{cashRemaining} días</strong>.</span>
+          <span>Ciclo de cobros: los registros se eliminan automáticamente cada 40 días. Quedan <strong>{cashRemaining} días</strong> exactos en el cronómetro.</span>
         </div>
         <RetentionTimer startedAt={cashCycle?.startedAt ?? null} label="Ciclo de cobros" />
         <button className="cash-cycle-download" onClick={downloadCashPdf}><Icon name="download" size={14} /> Descargar cobros en PDF</button>
